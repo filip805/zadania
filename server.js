@@ -42,7 +42,7 @@ db.serialize(() => {
 });
 
 const all = (sql, params, res) => db.all(sql, params, (e, rows) => e ? res.status(500).json({error:e.message}) : res.json(rows));
-const validDate = s => /^\\d{4}-\\d{2}-\\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const validDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 app.get("/api/dashboard", (req,res) => {
   db.get(`SELECT (SELECT COUNT(*) FROM cars) cars,
     (SELECT COUNT(*) FROM cars WHERE status='Dostępny') available,
