@@ -79,6 +79,33 @@ function openForm({ title, fields, values = {}, submitLabel = 'Zapisz', hint = '
   if (onReady) onReady(form);
 }
 
+// ---------- wyszukiwarka i filtr ----------
+
+function addFilter(statusOptions) {
+  const card = view.querySelector('.card');
+  if (!card || !card.querySelector('table')) return;
+  const box = document.createElement('div');
+  box.className = 'filters';
+  box.innerHTML = `<input type="search" id="q" placeholder="Szukaj…">` +
+    (statusOptions ? `<select id="st">${statusOptions.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>` : '') +
+    `<span class="count" id="cnt"></span>`;
+  card.before(box);
+  const rows = [...card.querySelectorAll('tr')].slice(1);
+  const apply = () => {
+    const q = $('#q').value.trim().toLowerCase();
+    const st = $('#st') ? $('#st').value : '';
+    let shown = 0;
+    rows.forEach(r => {
+      const ok = r.textContent.toLowerCase().includes(q) && (!st || r.dataset.status === st);
+      r.hidden = !ok;
+      if (ok) shown++;
+    });
+    $('#cnt').textContent = `Wyświetlono: ${shown} z ${rows.length}`;
+  };
+  box.addEventListener('input', apply);
+  apply();
+}
+
 // ---------- views ----------
 
 const view = $('#view');
@@ -100,18 +127,71 @@ $('#nav').addEventListener('click', e => {
   if (b) show(b.dataset.view);
 });
 
+const ICONS = {
+  car: '<svg viewBox="0 0 24 24"><path d="M4 15l1.6-5a2 2 0 0 1 1.9-1.4h9a2 2 0 0 1 1.9 1.4L20 15v4h-3v-1.5H7V19H4z"/></svg>',
+  ok: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>',
+  key: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2"/></svg>',
+  tool: '<svg viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 0-5 5L3.5 17.5l3 3 6-6a4 4 0 0 0 5-5l-2.5 2.5-2-2z"/></svg>',
+  users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/></svg>',
+  cal: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.1"/></svg>',
+  cash: '<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="3"/><circle cx="12" cy="12" r="2.5"/></svg>',
+};
+
+function donut(parts) {
+  const total = parts.reduce((a, p) => a + p.v, 0);
+  const C = 2 * Math.PI * 40;
+  let off = 0;
+  const segs = parts.filter(p => p.v > 0).map(p => {
+    const len = p.v / total * C;
+    const el = `<circle cx="60" cy="60" r="40" fill="none" stroke="${p.color}" stroke-width="16" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"/>`;
+    off += len;
+    return el;
+  }).join('');
+  return `<svg viewBox="0 0 120 120" class="donut"><circle cx="60" cy="60" r="40" fill="none" stroke="#eceff6" stroke-width="16"/>${segs}
+    <text x="60" y="63" text-anchor="middle" class="dn">${total}</text><text x="60" y="76" text-anchor="middle" class="dl">aut we flocie</text></svg>`;
+}
+
 async function dashboard() {
-  const d = await api('GET', '/dashboard');
-  const tile = (n, l, cls = '') => `<div class="stat ${cls}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
-  view.innerHTML = `<h1>Dashboard</h1><div class="stats">
-    ${tile(d.cars_total, 'Samochody we flocie')}
-    ${tile(d.cars_available, 'Dostępne teraz')}
-    ${tile(d.cars_rented, 'Aktualnie wypożyczone')}
-    ${tile(d.cars_maintenance, 'W serwisie')}
-    ${tile(d.customers_total, 'Klienci')}
-    ${tile(d.rentals_active, 'Aktywne wypożyczenia')}
-    ${tile(d.rentals_overdue, 'Po terminie zwrotu', d.rentals_overdue > 0 ? 'bad' : '')}
-    ${tile(money(d.revenue), 'Przychód (zakończone)')}
+  const [d, carList, rentList] = await Promise.all([api('GET', '/dashboard'), api('GET', '/cars'), api('GET', '/rentals')]);
+  const today = todayStr();
+  const tile = (icon, color, n, l) => `<div class="stat"><div class="ico ${color}">${ICONS[icon]}</div><div><div class="n">${n}</div><div class="l">${l}</div></div></div>`;
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Dzień dobry' : hour < 18 ? 'Miłego popołudnia' : 'Dobry wieczór';
+  const dateLabel = new Date().toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  const upcoming = rentList.filter(r => r.status === 'active').sort((a, b) => a.end_date.localeCompare(b.end_date)).slice(0, 5);
+  const recent = rentList.filter(r => r.status === 'returned').slice(0, 3);
+  const rowHtml = r => {
+    const over = r.status === 'active' && r.end_date < today;
+    const initials = (r.customer_name || '?').split(' ').map(x => x[0]).join('').slice(0, 2);
+    return `<li><div class="avatar">${esc(initials)}</div>
+      <div class="main"><b>${esc(r.customer_name)}</b><small>${esc(r.brand)} ${esc(r.model)} · do ${r.end_date}</small></div>
+      <span class="badge ${r.status === 'returned' ? '' : over ? 'bad' : 'ok'}">${r.status === 'returned' ? 'Zwrócone' : over ? 'Po terminie' : 'Aktywne'}</span></li>`;
+  };
+
+  view.innerHTML = `<h1>${greet}!</h1><p class="sub" style="text-transform:capitalize">${dateLabel}</p>
+  <div class="stats">
+    ${tile('car', 'blue', d.cars_total, 'Samochody we flocie')}
+    ${tile('ok', 'green', d.cars_available, 'Dostępne teraz')}
+    ${tile('key', 'violet', d.cars_rented, 'Aktualnie wypożyczone')}
+    ${tile('cal', 'blue', d.rentals_active, 'Aktywne wypożyczenia')}
+    ${tile('warn', d.rentals_overdue > 0 ? 'red' : 'green', d.rentals_overdue, 'Po terminie zwrotu')}
+    ${tile('users', 'amber', d.customers_total, 'Klienci')}
+    ${tile('cash', 'green', money(d.revenue), 'Przychód (zakończone)')}
+  </div>
+  <div class="grid2">
+    <div class="card pad"><h3>Stan floty</h3><div class="donut-wrap">
+      ${donut([{ v: d.cars_available, color: '#12a05c' }, { v: d.cars_rented, color: '#4f6bff' }, { v: d.cars_maintenance, color: '#e8930c' }])}
+      <ul class="legend">
+        <li><i style="background:#12a05c"></i>Dostępne<b>${d.cars_available}</b></li>
+        <li><i style="background:#4f6bff"></i>Wypożyczone<b>${d.cars_rented}</b></li>
+        <li><i style="background:#e8930c"></i>W serwisie<b>${d.cars_maintenance}</b></li>
+      </ul></div></div>
+    <div class="card pad"><h3>Najbliższe zwroty</h3>
+      ${upcoming.length ? `<ul class="list">${upcoming.map(rowHtml).join('')}</ul>` : '<p class="empty">Brak aktywnych wypożyczeń.</p>'}
+      ${recent.length ? `<h3 style="margin-top:18px">Ostatnio zakończone</h3><ul class="list">${recent.map(rowHtml).join('')}</ul>` : ''}
+    </div>
   </div>`;
 }
 
@@ -131,12 +211,13 @@ async function cars() {
   view.innerHTML = `<div class="bar"><h1>Samochody</h1><button class="primary" id="add">+ Dodaj auto</button></div>
   <div class="card scroll">${carsCache.length ? `<table>
     <tr><th>Auto</th><th>Nr rej.</th><th>Rok</th><th>Stawka / dobę</th><th>Status</th><th></th></tr>
-    ${carsCache.map(c => `<tr>
+    ${carsCache.map(c => `<tr data-status="${c.status}">
       <td>${esc(c.brand)} ${esc(c.model)}</td><td>${esc(c.plate)}</td><td>${c.year}</td><td>${money(c.daily_rate)}</td>
       <td><span class="badge ${c.status === 'available' ? 'ok' : 'warn'}">${c.status === 'available' ? 'Dostępny' : 'W serwisie'}</span></td>
       <td><button class="link" data-edit="${c.id}">Edytuj</button><button class="link danger" data-del="${c.id}">Usuń</button></td>
     </tr>`).join('')}</table>` : '<div class="empty">Brak samochodów.</div>'}</div>`;
 
+  addFilter([['', 'Wszystkie statusy'], ['available', 'Dostępne'], ['maintenance', 'W serwisie']]);
   $('#add').onclick = () => openForm({
     title: 'Nowy samochód', fields: carFields,
     onSubmit: async d => { await api('POST', '/cars', d); toast('Dodano samochód.'); cars(); },
@@ -175,6 +256,7 @@ async function customers() {
       <td><button class="link" data-edit="${c.id}">Edytuj</button><button class="link danger" data-del="${c.id}">Usuń</button></td>
     </tr>`).join('')}</table>` : '<div class="empty">Brak klientów.</div>'}</div>`;
 
+  addFilter();
   $('#add').onclick = () => openForm({
     title: 'Nowy klient', fields: customerFields,
     onSubmit: async d => { await api('POST', '/customers', d); toast('Dodano klienta.'); customers(); },
@@ -202,7 +284,7 @@ async function rentals() {
     <tr><th>Auto</th><th>Klient</th><th>Od</th><th>Do</th><th>Zwrot</th><th>Koszt</th><th>Status</th><th></th></tr>
     ${list.map(r => {
       const overdue = r.status === 'active' && r.end_date < today;
-      return `<tr>
+      return `<tr data-status="${r.status === 'returned' ? 'returned' : overdue ? 'overdue' : 'active'}">
         <td>${esc(r.brand)} ${esc(r.model)} <small>(${esc(r.plate)})</small></td><td>${esc(r.customer_name)}</td>
         <td>${r.start_date}</td><td>${r.end_date}</td><td>${r.return_date || '—'}</td><td>${money(r.total_cost)}</td>
         <td><span class="badge ${r.status === 'returned' ? '' : overdue ? 'bad' : 'ok'}">${r.status === 'returned' ? 'Zakończone' : overdue ? 'Po terminie' : 'Aktywne'}</span></td>
@@ -210,6 +292,7 @@ async function rentals() {
       </tr>`;
     }).join('')}</table>` : '<div class="empty">Brak wypożyczeń.</div>'}</div>`;
 
+  addFilter([['', 'Wszystkie statusy'], ['active', 'Aktywne'], ['overdue', 'Po terminie'], ['returned', 'Zakończone']]);
   $('#add').onclick = newRental;
   view.querySelectorAll('[data-ret]').forEach(b => b.onclick = () => {
     openForm({
@@ -273,4 +356,6 @@ async function newRental() {
   });
 }
 
+const tick = () => { $('#clock').textContent = new Date().toLocaleString('pl-PL', { dateStyle: 'medium', timeStyle: 'short' }); };
+tick(); setInterval(tick, 30000);
 show('dashboard');

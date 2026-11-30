@@ -3,8 +3,13 @@ declare(strict_types=1);
 
 require __DIR__ . '/db.php';
 
+session_name('drivedesk');
+session_set_cookie_params(['lifetime' => 0, 'path' => '/', 'httponly' => true, 'samesite' => 'Lax']);
+session_start();
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
 
 // ---------- helpers ----------
 
@@ -87,9 +92,9 @@ function validate_car(array $in): array
     return $car;
 }
 
-function validate_customer(array $in): array
+function validate_customer(array $in, array $extra = []): array
 {
-    $e = [];
+    $e = $extra;
     $c = [
         'first_name' => str_field($in, 'first_name', 'Imię', $e),
         'last_name' => str_field($in, 'last_name', 'Nazwisko', $e),
@@ -158,6 +163,39 @@ function find_promo(PDO $pdo, string $code, int $days): array
     return $p;
 }
 
+function password_error(mixed $pw): ?string
+{
+    $pw = (string) $pw;
+    if (strlen($pw) < 8) return 'Hasło musi mieć co najmniej 8 znaków.';
+    if (strlen($pw) > 72) return 'Hasło może mieć maksymalnie 72 znaki.';
+    return null;
+}
+
+function current_user(PDO $pdo): ?array
+{
+    $uid = $_SESSION['uid'] ?? null;
+    if (!$uid) return null;
+    $st = $pdo->prepare('SELECT id, email, role, customer_id FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    $u = $st->fetch();
+    if (!$u) {
+        unset($_SESSION['uid']);
+        return null;
+    }
+    return $u;
+}
+
+function user_payload(PDO $pdo, array $u): array
+{
+    $name = $u['email'];
+    if ($u['customer_id']) {
+        $st = $pdo->prepare("SELECT first_name || ' ' || last_name FROM customers WHERE id = ?");
+        $st->execute([$u['customer_id']]);
+        $name = $st->fetchColumn() ?: $name;
+    }
+    return ['id' => (int) $u['id'], 'email' => $u['email'], 'role' => $u['role'], 'customer_id' => $u['customer_id'], 'name' => $name];
+}
+
 function unique_violation(PDOException $e): bool
 {
     return str_contains($e->getMessage(), 'UNIQUE');
@@ -179,6 +217,104 @@ $action = $seg[2] ?? ($id === null ? ($seg[1] ?? null) : null);
 
 try {
     $pdo = db();
+
+    // Ochrona CSRF: żądania zmieniające dane muszą mieć nagłówek ustawiany tylko przez nasz frontend.
+    if ($method !== 'GET' && ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'drivedesk') {
+        fail('Brak wymaganego nagłówka żądania.', 403);
+    }
+
+    // ===== auth =====
+    if ($resource === 'auth') {
+        $in = $method === 'GET' ? [] : body();
+
+        if ($action === 'me' && $method === 'GET') {
+            $u = current_user($pdo);
+            respond(['user' => $u ? user_payload($pdo, $u) : null, 'default_password' => $u && !empty($_SESSION['default_pw'])]);
+        }
+
+        if ($action === 'register' && $method === 'POST') {
+            $pw = (string) ($in['password'] ?? '');
+            $extra = [];
+            if ($err = password_error($pw)) $extra['password'] = $err;
+            if (!$extra && $pw !== (string) ($in['password2'] ?? $pw)) $extra['password2'] = 'Hasła nie są takie same.';
+            $c = validate_customer($in, $extra);
+            try {
+                $pdo->exec('BEGIN');
+                $pdo->prepare('INSERT INTO customers (first_name,last_name,email,phone,license_number) VALUES (:first_name,:last_name,:email,:phone,:license_number)')->execute($c);
+                $cid = (int) $pdo->lastInsertId();
+                $pdo->prepare("INSERT INTO users (email, password_hash, role, customer_id) VALUES (?,?, 'user', ?)")
+                    ->execute([$c['email'], password_hash($pw, PASSWORD_DEFAULT), $cid]);
+                $uid = (int) $pdo->lastInsertId();
+                $pdo->exec('COMMIT');
+            } catch (PDOException $e) {
+                if ($pdo->inTransaction()) $pdo->exec('ROLLBACK');
+                if (unique_violation($e)) fail('Konto z takim adresem e-mail już istnieje.', 409, ['email' => 'Ten adres e-mail jest już zajęty.']);
+                throw $e;
+            }
+            session_regenerate_id(true);
+            $_SESSION['uid'] = $uid;
+            $_SESSION['default_pw'] = false;
+            respond(['user' => user_payload($pdo, current_user($pdo)), 'default_password' => false], 201);
+        }
+
+        if ($action === 'login' && $method === 'POST') {
+            if (($_SESSION['lock_until'] ?? 0) > time()) fail('Zbyt wiele nieudanych prób. Spróbuj ponownie za chwilę.', 429);
+            $email = strtolower(trim((string) ($in['email'] ?? '')));
+            $pw = (string) ($in['password'] ?? '');
+            $st = $pdo->prepare('SELECT * FROM users WHERE email = ?');
+            $st->execute([$email]);
+            $u = $st->fetch();
+            if (!$u || !password_verify($pw, $u['password_hash'])) {
+                $_SESSION['fails'] = ($_SESSION['fails'] ?? 0) + 1;
+                if ($_SESSION['fails'] >= 5) {
+                    $_SESSION['lock_until'] = time() + 60;
+                    $_SESSION['fails'] = 0;
+                }
+                usleep(300000);
+                fail('Nieprawidłowy e-mail lub hasło.', 401);
+            }
+            session_regenerate_id(true);
+            $_SESSION['uid'] = (int) $u['id'];
+            $_SESSION['fails'] = 0;
+            $_SESSION['default_pw'] = $u['role'] === 'admin' && $pw === 'Admin123!';
+            respond(['user' => user_payload($pdo, current_user($pdo)), 'default_password' => $_SESSION['default_pw']]);
+        }
+
+        if ($action === 'logout' && $method === 'POST') {
+            $_SESSION = [];
+            session_destroy();
+            respond(['ok' => true]);
+        }
+
+        if ($action === 'password' && $method === 'PUT') {
+            $u = current_user($pdo);
+            if (!$u) fail('Zaloguj się, aby kontynuować.', 401);
+            $st = $pdo->prepare('SELECT password_hash FROM users WHERE id = ?');
+            $st->execute([$u['id']]);
+            if (!password_verify((string) ($in['current_password'] ?? ''), (string) $st->fetchColumn())) {
+                fail('Błędy walidacji.', 422, ['current_password' => 'Aktualne hasło jest nieprawidłowe.']);
+            }
+            if ($err = password_error($in['new_password'] ?? '')) fail('Błędy walidacji.', 422, ['new_password' => $err]);
+            $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+                ->execute([password_hash((string) $in['new_password'], PASSWORD_DEFAULT), $u['id']]);
+            $_SESSION['default_pw'] = false;
+            respond(['ok' => true]);
+        }
+        fail('Nieznany endpoint.', 404);
+    }
+
+    // ===== wymagane logowanie + uprawnienia =====
+    $user = current_user($pdo);
+    if (!$user) fail('Zaloguj się, aby kontynuować.', 401);
+    $isAdmin = $user['role'] === 'admin';
+    $adminOnly = match (true) {
+        in_array($resource, ['dashboard', 'customers', 'users'], true) => true,
+        $resource === 'cars' && $method !== 'GET' => true,
+        $resource === 'promos' && $method !== 'GET' => true,
+        $resource === 'rentals' && $id !== null => true,   // zwrot auta
+        default => false,
+    };
+    if ($adminOnly && !$isAdmin) fail('Brak uprawnień do tej operacji.', 403);
 
     switch ($resource) {
         // ===== dashboard =====
@@ -281,6 +417,9 @@ try {
                 $s = $pdo->prepare('SELECT COUNT(*) FROM rentals WHERE customer_id=?');
                 $s->execute([$id]);
                 if ((int) $s->fetchColumn() > 0) fail('Nie można usunąć klienta, który ma historię wypożyczeń.', 409);
+                $s = $pdo->prepare('SELECT COUNT(*) FROM users WHERE customer_id=?');
+                $s->execute([$id]);
+                if ((int) $s->fetchColumn() > 0) fail('Nie można usunąć klienta powiązanego z kontem użytkownika. Usuń najpierw konto w panelu administratora.', 409);
                 $st = $pdo->prepare('DELETE FROM customers WHERE id=?');
                 $st->execute([$id]);
                 if ($st->rowCount() === 0) fail('Nie znaleziono klienta.', 404);
@@ -288,10 +427,47 @@ try {
             }
             fail('Nieznany endpoint.', 404);
 
+        // ===== users (panel admina) =====
+        case 'users':
+            if ($method === 'GET' && $id === null) {
+                respond($pdo->query("
+                    SELECT u.id, u.email, u.role, u.created_at,
+                           c.first_name || ' ' || c.last_name AS name,
+                           (SELECT COUNT(*) FROM rentals r WHERE r.customer_id = u.customer_id) AS rentals_count
+                    FROM users u LEFT JOIN customers c ON c.id = u.customer_id
+                    ORDER BY (u.role = 'admin') DESC, u.created_at DESC, u.id DESC
+                ")->fetchAll());
+            }
+            if ($id !== null && $method === 'PUT') {
+                $in = body();
+                $exists = $pdo->prepare('SELECT 1 FROM users WHERE id = ?');
+                $exists->execute([$id]);
+                if (!$exists->fetch()) fail('Nie znaleziono użytkownika.', 404);
+                if (array_key_exists('role', $in)) {
+                    if (!in_array($in['role'], ['admin', 'user'], true)) fail('Nieprawidłowa rola.', 422);
+                    if ($id === (int) $user['id']) fail('Nie możesz zmienić własnej roli.', 409);
+                    $pdo->prepare('UPDATE users SET role = ? WHERE id = ?')->execute([$in['role'], $id]);
+                }
+                if (array_key_exists('password', $in)) {
+                    if ($err = password_error($in['password'])) fail('Błędy walidacji.', 422, ['password' => $err]);
+                    $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+                        ->execute([password_hash((string) $in['password'], PASSWORD_DEFAULT), $id]);
+                }
+                respond(['id' => $id]);
+            }
+            if ($id !== null && $method === 'DELETE') {
+                if ($id === (int) $user['id']) fail('Nie możesz usunąć własnego konta.', 409);
+                $st = $pdo->prepare('DELETE FROM users WHERE id = ?');
+                $st->execute([$id]);
+                if ($st->rowCount() === 0) fail('Nie znaleziono użytkownika.', 404);
+                respond(['deleted' => $id]);
+            }
+            fail('Nieznany endpoint.', 404);
+
         // ===== promos =====
         case 'promos':
             if ($method === 'GET' && $id === null) {
-                respond($pdo->query('SELECT * FROM promos ORDER BY active DESC, discount_percent DESC, code')->fetchAll());
+                respond($pdo->query('SELECT * FROM promos ' . ($isAdmin ? '' : 'WHERE active = 1 ') . 'ORDER BY active DESC, discount_percent DESC, code')->fetchAll());
             }
             if ($method === 'POST' && $id === null) {
                 $p = validate_promo(body());
@@ -326,12 +502,14 @@ try {
         // ===== rentals =====
         case 'rentals':
             if ($method === 'GET' && $id === null) {
+                $where = $isAdmin ? '' : 'WHERE r.customer_id = ' . (int) $user['customer_id'];
                 respond($pdo->query("
                     SELECT r.*, c.brand, c.model, c.plate,
                            cu.first_name || ' ' || cu.last_name AS customer_name
                     FROM rentals r
                     JOIN cars c ON c.id = r.car_id
                     JOIN customers cu ON cu.id = r.customer_id
+                    {$where}
                     ORDER BY (r.status = 'active') DESC, r.start_date DESC, r.id DESC
                 ")->fetchAll());
             }
@@ -339,7 +517,7 @@ try {
                 $in = body();
                 $e = [];
                 $carId = filter_var($in['car_id'] ?? null, FILTER_VALIDATE_INT);
-                $custId = filter_var($in['customer_id'] ?? null, FILTER_VALIDATE_INT);
+                $custId = $isAdmin ? filter_var($in['customer_id'] ?? null, FILTER_VALIDATE_INT) : (int) $user['customer_id'];
                 $from = valid_date($in['start_date'] ?? null);
                 $to = valid_date($in['end_date'] ?? null);
                 if ($carId === false) $e['car_id'] = 'Wybierz auto.';

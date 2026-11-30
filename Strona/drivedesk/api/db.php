@@ -102,6 +102,21 @@ function migrate(PDO $pdo): void
         )
     ");
 
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','user')),
+            customer_id INTEGER REFERENCES customers(id),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    ");
+    if ((int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0) {
+        $pdo->prepare("INSERT INTO users (email, password_hash, role) VALUES (?,?, 'admin')")
+            ->execute(['admin@drivedesk.pl', password_hash('Admin123!', PASSWORD_DEFAULT)]);
+    }
+
     // starsze bazy nie mają kolumn rabatu w tabeli wypożyczeń
     $cols = array_column($pdo->query('PRAGMA table_info(rentals)')->fetchAll(), 'name');
     foreach ([
