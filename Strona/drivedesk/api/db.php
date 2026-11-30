@@ -51,7 +51,9 @@ function db(): PDO
         );
     ");
 
+    migrate($pdo);
     seed($pdo);
+    seed_promos($pdo);
     return $pdo;
 }
 
@@ -85,4 +87,45 @@ function seed(PDO $pdo): void
     $today = new DateTimeImmutable('today');
     $rent->execute([1, 1, $today->modify('-1 day')->format('Y-m-d'), $today->modify('+3 days')->format('Y-m-d'), null, 120.00, 480.00, 'active']);
     $rent->execute([2, 2, $today->modify('-10 days')->format('Y-m-d'), $today->modify('-7 days')->format('Y-m-d'), $today->modify('-7 days')->format('Y-m-d'), 180.00, 540.00, 'returned']);
+}
+
+function migrate(PDO $pdo): void
+{
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS promos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            discount_percent INTEGER NOT NULL CHECK (discount_percent BETWEEN 1 AND 90),
+            min_days INTEGER NOT NULL DEFAULT 1,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    ");
+
+    // starsze bazy nie mają kolumn rabatu w tabeli wypożyczeń
+    $cols = array_column($pdo->query('PRAGMA table_info(rentals)')->fetchAll(), 'name');
+    foreach ([
+        'promo_code' => 'TEXT',
+        'promo_percent' => 'INTEGER NOT NULL DEFAULT 0',
+        'discount' => 'REAL NOT NULL DEFAULT 0',
+    ] as $name => $def) {
+        if (!in_array($name, $cols, true)) {
+            $pdo->exec("ALTER TABLE rentals ADD COLUMN $name $def");
+        }
+    }
+}
+
+function seed_promos(PDO $pdo): void
+{
+    if ((int) $pdo->query('SELECT COUNT(*) FROM promos')->fetchColumn() > 0) {
+        return;
+    }
+    $st = $pdo->prepare('INSERT INTO promos (code, title, discount_percent, min_days, active) VALUES (?,?,?,?,1)');
+    foreach ([
+        ['START10', 'Na dobry początek', 10, 1],
+        ['ZIMA20', 'Zimowa promocja — od 3 dni', 20, 3],
+        ['TYDZIEN15', 'Tydzień z autem — od 7 dni', 15, 7],
+    ] as $p) {
+        $st->execute($p);
+    }
 }

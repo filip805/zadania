@@ -1,0 +1,131 @@
+<?php
+declare(strict_types=1);
+
+const DB_FILE = __DIR__ . '/../data/database.db';
+
+function db(): PDO
+{
+    static $pdo = null;
+    if ($pdo !== null) {
+        return $pdo;
+    }
+
+    $dir = dirname(DB_FILE);
+    if (!is_dir($dir)) {
+        mkdir($dir, 0775, true);
+    }
+
+    $pdo = new PDO('sqlite:' . DB_FILE);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS cars (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            brand TEXT NOT NULL,
+            model TEXT NOT NULL,
+            plate TEXT NOT NULL UNIQUE,
+            year INTEGER NOT NULL,
+            daily_rate REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','maintenance'))
+        );
+        CREATE TABLE IF NOT EXISTS customers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            first_name TEXT NOT NULL,
+            last_name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            phone TEXT NOT NULL,
+            license_number TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS rentals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            car_id INTEGER NOT NULL REFERENCES cars(id),
+            customer_id INTEGER NOT NULL REFERENCES customers(id),
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            return_date TEXT,
+            daily_rate REAL NOT NULL,
+            total_cost REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned'))
+        );
+    ");
+
+    migrate($pdo);
+    seed($pdo);
+    seed_promos($pdo);
+    return $pdo;
+}
+
+function seed(PDO $pdo): void
+{
+    if ((int) $pdo->query('SELECT COUNT(*) FROM cars')->fetchColumn() > 0) {
+        return;
+    }
+
+    $cars = $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status) VALUES (?,?,?,?,?,?)');
+    foreach ([
+        ['Toyota', 'Yaris', 'WA 12345', 2021, 120.00, 'available'],
+        ['Skoda', 'Octavia', 'KR 55821', 2022, 180.00, 'available'],
+        ['Volkswagen', 'Golf', 'PO 7788A', 2020, 150.00, 'available'],
+        ['Ford', 'Focus', 'GD 31092', 2019, 130.00, 'maintenance'],
+        ['BMW', 'X3', 'WR 90210', 2023, 320.00, 'available'],
+    ] as $c) {
+        $cars->execute($c);
+    }
+
+    $cust = $pdo->prepare('INSERT INTO customers (first_name, last_name, email, phone, license_number) VALUES (?,?,?,?,?)');
+    foreach ([
+        ['Anna', 'Kowalska', 'anna.kowalska@example.com', '500100200', 'PL1234567'],
+        ['Piotr', 'Nowak', 'piotr.nowak@example.com', '600300400', 'PL7654321'],
+        ['Marta', 'Wiśniewska', 'marta.w@example.com', '700500600', 'PL1122334'],
+    ] as $c) {
+        $cust->execute($c);
+    }
+
+    $rent = $pdo->prepare('INSERT INTO rentals (car_id, customer_id, start_date, end_date, return_date, daily_rate, total_cost, status) VALUES (?,?,?,?,?,?,?,?)');
+    $today = new DateTimeImmutable('today');
+    $rent->execute([1, 1, $today->modify('-1 day')->format('Y-m-d'), $today->modify('+3 days')->format('Y-m-d'), null, 120.00, 480.00, 'active']);
+    $rent->execute([2, 2, $today->modify('-10 days')->format('Y-m-d'), $today->modify('-7 days')->format('Y-m-d'), $today->modify('-7 days')->format('Y-m-d'), 180.00, 540.00, 'returned']);
+}
+
+function migrate(PDO $pdo): void
+{
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS promos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            discount_percent INTEGER NOT NULL CHECK (discount_percent BETWEEN 1 AND 90),
+            min_days INTEGER NOT NULL DEFAULT 1,
+            active INTEGER NOT NULL DEFAULT 1
+        )
+    ");
+
+    // starsze bazy nie mają kolumn rabatu w tabeli wypożyczeń
+    $cols = array_column($pdo->query('PRAGMA table_info(rentals)')->fetchAll(), 'name');
+    foreach ([
+        'promo_code' => 'TEXT',
+        'promo_percent' => 'INTEGER NOT NULL DEFAULT 0',
+        'discount' => 'REAL NOT NULL DEFAULT 0',
+    ] as $name => $def) {
+        if (!in_array($name, $cols, true)) {
+            $pdo->exec("ALTER TABLE rentals ADD COLUMN $name $def");
+        }
+    }
+}
+
+function seed_promos(PDO $pdo): void
+{
+    if ((int) $pdo->query('SELECT COUNT(*) FROM promos')->fetchColumn() > 0) {
+        return;
+    }
+    $st = $pdo->prepare('INSERT INTO promos (code, title, discount_percent, min_days, active) VALUES (?,?,?,?,1)');
+    foreach ([
+        ['START10', 'Na dobry początek', 10, 1],
+        ['ZIMA20', 'Zimowa promocja — od 3 dni', 20, 3],
+        ['TYDZIEN15', 'Tydzień z autem — od 7 dni', 15, 7],
+    ] as $p) {
+        $st->execute($p);
+    }
+}

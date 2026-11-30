@@ -109,7 +109,7 @@ function addFilter(statusOptions) {
 // ---------- views ----------
 
 const view = $('#view');
-const views = { dashboard, cars, customers, rentals };
+const views = { dashboard, cars, customers, rentals, promos, help };
 let current = 'dashboard';
 
 async function show(name) {
@@ -193,6 +193,92 @@ async function dashboard() {
       ${recent.length ? `<h3 style="margin-top:18px">Ostatnio zakończone</h3><ul class="list">${recent.map(rowHtml).join('')}</ul>` : ''}
     </div>
   </div>`;
+}
+
+
+// --- promocje ---
+const promoFields = [
+  { name: 'code', label: 'Kod promocyjny (np. LATO15)' },
+  { name: 'title', label: 'Nazwa promocji' },
+  { name: 'discount_percent', label: 'Rabat (%)', type: 'number', min: 1, default: 10 },
+  { name: 'min_days', label: 'Minimalna liczba dni wynajmu', type: 'number', min: 1, default: 1 },
+  { name: 'active', label: 'Status', type: 'select', options: [['1', 'Aktywna'], ['0', 'Wyłączona']] },
+];
+let promosCache = [];
+
+async function promos() {
+  promosCache = await api('GET', '/promos');
+  view.innerHTML = `<div class="bar"><div><h1>Promocje</h1><p class="sub" style="margin:2px 0 0">Wpisz kod przy tworzeniu wypożyczenia, a rabat naliczy się automatycznie.</p></div>
+    <button class="primary" id="add">+ Dodaj promocję</button></div>
+    <div class="promos">${promosCache.length ? promosCache.map(p => `
+      <div class="promo-card ${Number(p.active) ? '' : 'off'}">
+        <div class="pct">−${p.discount_percent}%</div>
+        <h3>${esc(p.title)}</h3>
+        <div class="code" data-copy="${esc(p.code)}" title="Kliknij, aby skopiować">${esc(p.code)}</div>
+        <p class="meta">${p.min_days > 1 ? `Od ${p.min_days} dni wynajmu` : 'Bez minimalnego czasu'} · <span class="badge ${Number(p.active) ? 'ok' : ''}">${Number(p.active) ? 'Aktywna' : 'Wyłączona'}</span></p>
+        <div class="pc-actions">
+          <button class="link" data-toggle="${p.id}">${Number(p.active) ? 'Wyłącz' : 'Włącz'}</button>
+          <button class="link" data-edit="${p.id}">Edytuj</button>
+          <button class="link danger" data-del="${p.id}">Usuń</button>
+        </div>
+      </div>`).join('') : '<div class="card empty">Brak promocji.</div>'}</div>`;
+
+  $('#add').onclick = () => openForm({
+    title: 'Nowa promocja', fields: promoFields,
+    onSubmit: async d => { await api('POST', '/promos', d); toast('Dodano promocję.'); promos(); },
+  });
+  view.querySelectorAll('[data-copy]').forEach(el => el.onclick = () => {
+    navigator.clipboard?.writeText(el.dataset.copy).then(() => toast(`Skopiowano kod ${el.dataset.copy}`));
+  });
+  view.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => {
+    const p = promosCache.find(x => x.id == b.dataset.edit);
+    openForm({
+      title: 'Edycja promocji', fields: promoFields, values: { ...p, active: String(p.active) },
+      onSubmit: async d => { await api('PUT', `/promos/${p.id}`, d); toast('Zapisano zmiany.'); promos(); },
+    });
+  });
+  view.querySelectorAll('[data-toggle]').forEach(b => b.onclick = async () => {
+    const p = promosCache.find(x => x.id == b.dataset.toggle);
+    try { await api('PUT', `/promos/${p.id}`, { ...p, active: Number(p.active) ? '0' : '1' }); promos(); }
+    catch (e) { toast(e.message, true); }
+  });
+  view.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm('Usunąć tę promocję? Wypożyczenia, które jej użyły, zachowają rabat.')) return;
+    try { await api('DELETE', `/promos/${b.dataset.del}`); toast('Usunięto promocję.'); promos(); }
+    catch (e) { toast(e.message, true); }
+  });
+}
+
+// --- instrukcja ---
+async function help() {
+  const steps = [
+    ['Dodaj klienta', 'Wejdź w zakładkę <b>Klienci</b> i kliknij „+ Dodaj klienta”. Wpisz imię, nazwisko, e-mail, telefon i numer prawa jazdy. Jeśli klient jest już w bazie, ten krok pomiń.', 'customers', 'Przejdź do klientów'],
+    ['Sprawdź dostępne auta', 'W zakładce <b>Samochody</b> zobaczysz całą flotę wraz ze stawką za dobę. Auta oznaczone jako „W serwisie” nie mogą zostać wypożyczone.', 'cars', 'Przejdź do samochodów'],
+    ['Utwórz wypożyczenie', 'W zakładce <b>Wypożyczenia</b> kliknij „+ Nowe wypożyczenie”. Wybierz klienta i terminy „Od” oraz „Do”. Lista aut pokaże tylko te, które są wolne w tym czasie, a koszt wyliczy się automatycznie.', 'new', 'Nowe wypożyczenie'],
+    ['Wydaj auto klientowi', 'Po zapisaniu wypożyczenie dostaje status <b>Aktywne</b>. Auto jest zablokowane na ten termin i nikt inny nie wypożyczy go w tych dniach.', null, null],
+    ['Przyjmij zwrot', 'Gdy klient odda auto, wejdź w <b>Wypożyczenia</b> i kliknij „Zwrot auta” przy tej pozycji. Wpisz datę zwrotu i zatwierdź. Wypożyczenie zmieni status na „Zakończone”.', 'rentals', 'Przejdź do wypożyczeń'],
+  ];
+  view.innerHTML = `<h1>Jak wynająć samochód</h1><p class="sub">Krok po kroku — od dodania klienta do zwrotu auta.</p>
+  <div class="card pad"><ol class="steps">${steps.map(([t, d, go, label], i) => `<li>
+      <div class="num">${i + 1}</div>
+      <div><h3>${t}</h3><p>${d}</p>${go ? `<button class="ghost" data-go="${go}">${label}</button>` : ''}</div></li>`).join('')}</ol></div>
+  <div class="grid2" style="margin-top:16px">
+    <div class="card pad"><h3>Jak liczony jest koszt</h3>
+      <p><b>Koszt = liczba dni × stawka za dobę.</b> Liczba dni to różnica między datą „Do” a „Od”, a data końca musi być późniejsza niż początek.</p>
+      <p>Przykład: auto za 150 zł/dobę, od 10 do 13 grudnia = 3 dni, czyli <b>450 zł</b>.</p></div>
+    <div class="card pad"><h3>Dobrze wiedzieć</h3>
+      <ul class="tips">
+        <li>Zwrot po terminie powoduje doliczenie dodatkowych dni do kosztu.</li>
+        <li>Takie wypożyczenie pojawi się w tabeli jako „Po terminie”.</li>
+        <li>Auta lub klienta z historią wypożyczeń nie da się usunąć.</li>
+        <li>Kod z zakładki <b>Promocje</b> wpisz przy tworzeniu wypożyczenia, a rabat policzy się sam.</li>
+        <li>Wyszukiwarka nad tabelami pomoże szybko znaleźć klienta lub auto.</li>
+      </ul></div>
+  </div>`;
+  view.querySelectorAll('[data-go]').forEach(b => b.onclick = async () => {
+    if (b.dataset.go === 'new') { await show('rentals'); newRental(); }
+    else show(b.dataset.go);
+  });
 }
 
 // --- cars ---
@@ -286,7 +372,7 @@ async function rentals() {
       const overdue = r.status === 'active' && r.end_date < today;
       return `<tr data-status="${r.status === 'returned' ? 'returned' : overdue ? 'overdue' : 'active'}">
         <td>${esc(r.brand)} ${esc(r.model)} <small>(${esc(r.plate)})</small></td><td>${esc(r.customer_name)}</td>
-        <td>${r.start_date}</td><td>${r.end_date}</td><td>${r.return_date || '—'}</td><td>${money(r.total_cost)}</td>
+        <td>${r.start_date}</td><td>${r.end_date}</td><td>${r.return_date || '—'}</td><td>${money(r.total_cost)}${Number(r.discount) > 0 ? `<br><small class="promo-tag">${esc(r.promo_code)} −${money(r.discount)}</small>` : ''}</td>
         <td><span class="badge ${r.status === 'returned' ? '' : overdue ? 'bad' : 'ok'}">${r.status === 'returned' ? 'Zakończone' : overdue ? 'Po terminie' : 'Aktywne'}</span></td>
         <td>${r.status === 'active' ? `<button class="link" data-ret="${r.id}">Zwrot auta</button>` : ''}</td>
       </tr>`;
@@ -309,7 +395,7 @@ async function rentals() {
 }
 
 async function newRental() {
-  const custs = await api('GET', '/customers');
+  const [custs, promoList] = await Promise.all([api('GET', '/customers'), api('GET', '/promos')]);
   if (!custs.length) return toast('Najpierw dodaj klienta.', true);
 
   openForm({
@@ -320,10 +406,11 @@ async function newRental() {
       { name: 'start_date', label: 'Od', type: 'date', default: todayStr() },
       { name: 'end_date', label: 'Do', type: 'date', default: todayStr(1) },
       { name: 'car_id', label: 'Dostępne auto', type: 'select', options: [] },
+      { name: 'promo_code', label: 'Kod promocyjny (opcjonalnie)' },
     ],
     onSubmit: async d => {
       const r = await api('POST', '/rentals', d);
-      toast(`Utworzono wypożyczenie (${r.days} dni, ${money(r.total_cost)}).`);
+      toast(`Utworzono wypożyczenie (${r.days} dni, ${money(r.total_cost)}${r.discount > 0 ? `, rabat ${money(r.discount)}` : ''}).`);
       rentals();
     },
     onReady: form => {
@@ -346,11 +433,22 @@ async function newRental() {
       const cost = () => {
         const c = avail.find(x => x.id == sel.value);
         const days = Math.round((new Date(form.elements.end_date.value) - new Date(form.elements.start_date.value)) / 864e5);
-        hint.textContent = c && days > 0 ? `Liczba dni: ${days} · Koszt: ${money(days * c.daily_rate)}` : 'Wybierz terminy, aby zobaczyć dostępne auta.';
+        if (!(c && days > 0)) { hint.textContent = 'Wybierz terminy, aby zobaczyć dostępne auta.'; return; }
+        const gross = days * c.daily_rate;
+        const code = form.elements.promo_code.value.trim().toUpperCase();
+        let txt = `Liczba dni: ${days} · Koszt: ${money(gross)}`;
+        if (code) {
+          const p = promoList.find(x => x.code === code && Number(x.active));
+          if (!p) txt += ' · ❌ Nieprawidłowy kod';
+          else if (days < p.min_days) txt += ` · ❌ Kod wymaga min. ${p.min_days} dni`;
+          else txt = `Liczba dni: ${days} · <s>${money(gross)}</s> <b>${money(gross * (100 - p.discount_percent) / 100)}</b> · ✅ ${esc(p.code)} (−${p.discount_percent}%)`;
+        }
+        hint.innerHTML = txt;
       };
       form.elements.start_date.onchange = refresh;
       form.elements.end_date.onchange = refresh;
       sel.onchange = cost;
+      form.elements.promo_code.oninput = cost;
       refresh();
     },
   });

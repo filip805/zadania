@@ -119,6 +119,45 @@ function car_is_free(PDO $pdo, int $carId, string $from, string $to): bool
     return (int) $st->fetchColumn() === 0;
 }
 
+function validate_promo(array $in): array
+{
+    $e = [];
+    $p = [
+        'code' => strtoupper(str_field($in, 'code', 'Kod', $e, 20)),
+        'title' => str_field($in, 'title', 'Nazwa promocji', $e, 60),
+        'discount_percent' => filter_var($in['discount_percent'] ?? null, FILTER_VALIDATE_INT),
+        'min_days' => filter_var($in['min_days'] ?? 1, FILTER_VALIDATE_INT),
+        'active' => (string) ($in['active'] ?? '1') === '0' ? 0 : 1,
+    ];
+    if (!isset($e['code']) && !preg_match('/^[A-Z0-9_-]{3,20}$/', $p['code'])) {
+        $e['code'] = 'Kod: 3–20 znaków (litery bez polskich znaków, cyfry, - lub _).';
+    }
+    if ($p['discount_percent'] === false || $p['discount_percent'] < 1 || $p['discount_percent'] > 90) {
+        $e['discount_percent'] = 'Rabat musi być liczbą całkowitą od 1 do 90%.';
+    }
+    if ($p['min_days'] === false || $p['min_days'] < 1 || $p['min_days'] > 365) {
+        $e['min_days'] = 'Minimalna liczba dni: 1–365.';
+    }
+    if ($e) {
+        fail('Błędy walidacji.', 422, $e);
+    }
+    return $p;
+}
+
+function find_promo(PDO $pdo, string $code, int $days): array
+{
+    $st = $pdo->prepare('SELECT * FROM promos WHERE code = ?');
+    $st->execute([strtoupper($code)]);
+    $p = $st->fetch();
+    if (!$p || !(int) $p['active']) {
+        fail('Błędy walidacji.', 422, ['promo_code' => 'Nieprawidłowy lub nieaktywny kod promocyjny.']);
+    }
+    if ($days < (int) $p['min_days']) {
+        fail('Błędy walidacji.', 422, ['promo_code' => "Ten kod wymaga wynajmu na co najmniej {$p['min_days']} dni."]);
+    }
+    return $p;
+}
+
 function unique_violation(PDOException $e): bool
 {
     return str_contains($e->getMessage(), 'UNIQUE');
@@ -249,6 +288,41 @@ try {
             }
             fail('Nieznany endpoint.', 404);
 
+        // ===== promos =====
+        case 'promos':
+            if ($method === 'GET' && $id === null) {
+                respond($pdo->query('SELECT * FROM promos ORDER BY active DESC, discount_percent DESC, code')->fetchAll());
+            }
+            if ($method === 'POST' && $id === null) {
+                $p = validate_promo(body());
+                try {
+                    $pdo->prepare('INSERT INTO promos (code,title,discount_percent,min_days,active) VALUES (:code,:title,:discount_percent,:min_days,:active)')->execute($p);
+                } catch (PDOException $e) {
+                    if (unique_violation($e)) fail('Taki kod promocyjny już istnieje.', 409);
+                    throw $e;
+                }
+                respond(['id' => (int) $pdo->lastInsertId()] + $p, 201);
+            }
+            if ($id !== null && $method === 'PUT') {
+                $p = validate_promo(body());
+                try {
+                    $st = $pdo->prepare('UPDATE promos SET code=:code,title=:title,discount_percent=:discount_percent,min_days=:min_days,active=:active WHERE id=:id');
+                    $st->execute($p + ['id' => $id]);
+                } catch (PDOException $e) {
+                    if (unique_violation($e)) fail('Taki kod promocyjny już istnieje.', 409);
+                    throw $e;
+                }
+                if ($st->rowCount() === 0 && !$pdo->query("SELECT 1 FROM promos WHERE id=$id")->fetch()) fail('Nie znaleziono promocji.', 404);
+                respond(['id' => $id] + $p);
+            }
+            if ($id !== null && $method === 'DELETE') {
+                $st = $pdo->prepare('DELETE FROM promos WHERE id=?');
+                $st->execute([$id]);
+                if ($st->rowCount() === 0) fail('Nie znaleziono promocji.', 404);
+                respond(['deleted' => $id]);
+            }
+            fail('Nieznany endpoint.', 404);
+
         // ===== rentals =====
         case 'rentals':
             if ($method === 'GET' && $id === null) {
@@ -286,19 +360,31 @@ try {
 
                 $f = $from->format('Y-m-d');
                 $t = $to->format('Y-m-d');
+                $days = days_between($from, $to);
+                $gross = round($days * (float) $car['daily_rate'], 2);
+
+                $code = trim((string) ($in['promo_code'] ?? ''));
+                $promoCode = null;
+                $percent = 0;
+                $discount = 0.0;
+                if ($code !== '') {
+                    $promo = find_promo($pdo, $code, $days);
+                    $promoCode = $promo['code'];
+                    $percent = (int) $promo['discount_percent'];
+                    $discount = round($gross * $percent / 100, 2);
+                }
+                $total = round($gross - $discount, 2);
 
                 $pdo->exec('BEGIN IMMEDIATE');
                 if (!car_is_free($pdo, $carId, $f, $t)) {
                     $pdo->exec('ROLLBACK');
                     fail('Auto jest już zarezerwowane w wybranym terminie.', 409);
                 }
-                $days = days_between($from, $to);
-                $total = round($days * (float) $car['daily_rate'], 2);
-                $pdo->prepare("INSERT INTO rentals (car_id, customer_id, start_date, end_date, daily_rate, total_cost, status) VALUES (?,?,?,?,?,?, 'active')")
-                    ->execute([$carId, $custId, $f, $t, $car['daily_rate'], $total]);
+                $pdo->prepare("INSERT INTO rentals (car_id, customer_id, start_date, end_date, daily_rate, total_cost, promo_code, promo_percent, discount, status) VALUES (?,?,?,?,?,?,?,?,?, 'active')")
+                    ->execute([$carId, $custId, $f, $t, $car['daily_rate'], $total, $promoCode, $percent, $discount]);
                 $newId = (int) $pdo->lastInsertId();
                 $pdo->exec('COMMIT');
-                respond(['id' => $newId, 'days' => $days, 'total_cost' => $total], 201);
+                respond(['id' => $newId, 'days' => $days, 'discount' => $discount, 'total_cost' => $total], 201);
             }
             if ($id !== null && $action === 'return' && $method === 'PUT') {
                 $st = $pdo->prepare('SELECT * FROM rentals WHERE id=?');
@@ -318,9 +404,11 @@ try {
 
                 // Płatne są co najmniej dni z rezerwacji; spóźnienie dolicza dodatkowe dni.
                 $days = max(days_between($start, $end), days_between($start, $ret));
-                $total = round($days * (float) $r['daily_rate'], 2);
-                $pdo->prepare("UPDATE rentals SET status='returned', return_date=?, total_cost=? WHERE id=?")
-                    ->execute([$ret->format('Y-m-d'), $total, $id]);
+                $gross = round($days * (float) $r['daily_rate'], 2);
+                $discount = round($gross * (int) $r['promo_percent'] / 100, 2);
+                $total = round($gross - $discount, 2);
+                $pdo->prepare("UPDATE rentals SET status='returned', return_date=?, total_cost=?, discount=? WHERE id=?")
+                    ->execute([$ret->format('Y-m-d'), $total, $discount, $id]);
                 respond(['id' => $id, 'return_date' => $ret->format('Y-m-d'), 'days' => $days, 'total_cost' => $total]);
             }
             fail('Nieznany endpoint.', 404);
