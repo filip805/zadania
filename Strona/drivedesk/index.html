@@ -4,20 +4,31 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DriveDesk — wypożyczalnia samochodów</title>
-  <link rel="stylesheet" href="assets/style.css">
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="stylesheet" href="assets/drivedesk.css">
 </head>
 <body>
-  <header class="top">
-    <div class="brand">Drive<span>Desk</span></div>
+  <aside class="side">
+    <div class="brand">
+      <img src="assets/logo.svg" alt="" width="40" height="40">
+      <div><b>Drive<span>Desk</span></b><small>Wypożyczalnia aut</small></div>
+    </div>
     <nav id="nav">
-      <button data-view="dashboard" class="active">Dashboard</button>
-      <button data-view="cars">Samochody</button>
-      <button data-view="customers">Klienci</button>
-      <button data-view="rentals">Wypożyczenia</button>
+      <button data-view="dashboard" class="active">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Dashboard</button>
+      <button data-view="cars">
+        <svg viewBox="0 0 24 24"><path d="M4 15l1.6-5a2 2 0 0 1 1.9-1.4h9a2 2 0 0 1 1.9 1.4L20 15v4h-3v-1.5H7V19H4z"/><circle cx="7.5" cy="14" r=".8"/><circle cx="16.5" cy="14" r=".8"/></svg>Samochody</button>
+      <button data-view="customers">
+        <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M16 5a3.2 3.2 0 0 1 0 6M18 14.8c2 .7 3.2 2.4 3.5 5.2"/></svg>Klienci</button>
+      <button data-view="rentals">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M9 15l2 2 4-4"/></svg>Wypożyczenia</button>
     </nav>
-  </header>
+    <div class="side-foot" id="clock"></div>
+  </aside>
 
-  <main id="view"></main>
+  <div class="content">
+    <main id="view"></main>
+  </div>
 
   <dialog id="dlg">
     <form method="dialog" id="dlgForm" novalidate>
@@ -32,6 +43,6 @@
   </dialog>
 
   <div id="toast" hidden></div>
-  <script src="assets/app.js"></script>
+  <script src="assets/drivedesk.js"></script>
 </body>
 </html>
