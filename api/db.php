@@ -63,13 +63,13 @@ function seed(PDO $pdo): void
         return;
     }
 
-    $cars = $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status) VALUES (?,?,?,?,?,?)');
+    $cars = $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status, description) VALUES (?,?,?,?,?,?,?)');
     foreach ([
-        ['Toyota', 'Yaris', 'WA 12345', 2021, 120.00, 'available'],
-        ['Skoda', 'Octavia', 'KR 55821', 2022, 180.00, 'available'],
-        ['Volkswagen', 'Golf', 'PO 7788A', 2020, 150.00, 'available'],
-        ['Ford', 'Focus', 'GD 31092', 2019, 130.00, 'maintenance'],
-        ['BMW', 'X3', 'WR 90210', 2023, 320.00, 'available'],
+        ['Toyota', 'Yaris', 'WA 12345', 2021, 120.00, 'available', 'Zwinny miejski hatchback z hybrydowym napędem. Mało pali, łatwo się parkuje — idealny na miasto i krótkie wyjazdy.'],
+        ['Skoda', 'Octavia', 'KR 55821', 2022, 180.00, 'available', 'Przestronne kombi z dużym bagażnikiem. Wygodne na długie trasy i rodzinne wyjazdy.'],
+        ['Volkswagen', 'Golf', 'PO 7788A', 2020, 150.00, 'available', 'Kompaktowy klasyk: komfortowy, oszczędny i przyjemny w prowadzeniu zarówno w mieście, jak i w trasie.'],
+        ['Ford', 'Focus', 'GD 31092', 2019, 130.00, 'maintenance', 'Zrównoważone auto kompaktowe z precyzyjnym prowadzeniem. Chwilowo w serwisie.'],
+        ['BMW', 'X3', 'WR 90210', 2023, 320.00, 'available', 'Premium SUV z napędem na cztery koła, bogatym wyposażeniem i dużą dawką komfortu.'],
     ] as $c) {
         $cars->execute($c);
     }
@@ -99,6 +99,39 @@ function migrate(PDO $pdo): void
             discount_percent INTEGER NOT NULL CHECK (discount_percent BETWEEN 1 AND 90),
             min_days INTEGER NOT NULL DEFAULT 1,
             active INTEGER NOT NULL DEFAULT 1
+        )
+    ");
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','user')),
+            customer_id INTEGER REFERENCES customers(id),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    ");
+    if ((int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0) {
+        $pdo->prepare("INSERT INTO users (email, password_hash, role) VALUES (?,?, 'admin')")
+            ->execute(['admin@drivedesk.pl', password_hash('Admin123!', PASSWORD_DEFAULT)]);
+    }
+
+    // zdjęcie i opis auta (starsze bazy ich nie mają)
+    $carCols = array_column($pdo->query('PRAGMA table_info(cars)')->fetchAll(), 'name');
+    foreach (['photo' => 'TEXT', 'description' => 'TEXT'] as $name => $def) {
+        if (!in_array($name, $carCols, true)) {
+            $pdo->exec("ALTER TABLE cars ADD COLUMN $name $def");
+        }
+    }
+
+    // ulubione auta zalogowanych użytkowników
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS favorites (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, car_id)
         )
     ");
 

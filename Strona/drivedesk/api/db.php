@@ -47,7 +47,11 @@ function db(): PDO
             return_date TEXT,
             daily_rate REAL NOT NULL,
             total_cost REAL NOT NULL,
-            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned'))
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned','cancelled')),
+            promo_code TEXT,
+            promo_percent INTEGER NOT NULL DEFAULT 0,
+            discount REAL NOT NULL DEFAULT 0,
+            cancelled_at TEXT
         );
     ");
 
@@ -63,13 +67,13 @@ function seed(PDO $pdo): void
         return;
     }
 
-    $cars = $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status) VALUES (?,?,?,?,?,?)');
+    $cars = $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status, description) VALUES (?,?,?,?,?,?,?)');
     foreach ([
-        ['Toyota', 'Yaris', 'WA 12345', 2021, 120.00, 'available'],
-        ['Skoda', 'Octavia', 'KR 55821', 2022, 180.00, 'available'],
-        ['Volkswagen', 'Golf', 'PO 7788A', 2020, 150.00, 'available'],
-        ['Ford', 'Focus', 'GD 31092', 2019, 130.00, 'maintenance'],
-        ['BMW', 'X3', 'WR 90210', 2023, 320.00, 'available'],
+        ['Toyota', 'Yaris', 'WA 12345', 2021, 120.00, 'available', 'Zwinny miejski hatchback z hybrydowym napędem. Mało pali, łatwo się parkuje — idealny na miasto i krótkie wyjazdy.'],
+        ['Skoda', 'Octavia', 'KR 55821', 2022, 180.00, 'available', 'Przestronne kombi z dużym bagażnikiem. Wygodne na długie trasy i rodzinne wyjazdy.'],
+        ['Volkswagen', 'Golf', 'PO 7788A', 2020, 150.00, 'available', 'Kompaktowy klasyk: komfortowy, oszczędny i przyjemny w prowadzeniu zarówno w mieście, jak i w trasie.'],
+        ['Ford', 'Focus', 'GD 31092', 2019, 130.00, 'maintenance', 'Zrównoważone auto kompaktowe z precyzyjnym prowadzeniem. Chwilowo w serwisie.'],
+        ['BMW', 'X3', 'WR 90210', 2023, 320.00, 'available', 'Premium SUV z napędem na cztery koła, bogatym wyposażeniem i dużą dawką komfortu.'],
     ] as $c) {
         $cars->execute($c);
     }
@@ -117,17 +121,89 @@ function migrate(PDO $pdo): void
             ->execute(['admin@drivedesk.pl', password_hash('Admin123!', PASSWORD_DEFAULT)]);
     }
 
+    // zdjęcie i opis auta (starsze bazy ich nie mają)
+    $carCols = array_column($pdo->query('PRAGMA table_info(cars)')->fetchAll(), 'name');
+    foreach (['photo' => 'TEXT', 'description' => 'TEXT'] as $name => $def) {
+        if (!in_array($name, $carCols, true)) {
+            $pdo->exec("ALTER TABLE cars ADD COLUMN $name $def");
+        }
+    }
+
+    // ulubione auta zalogowanych użytkowników
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS favorites (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, car_id)
+        )
+    ");
+
     // starsze bazy nie mają kolumn rabatu w tabeli wypożyczeń
     $cols = array_column($pdo->query('PRAGMA table_info(rentals)')->fetchAll(), 'name');
     foreach ([
         'promo_code' => 'TEXT',
         'promo_percent' => 'INTEGER NOT NULL DEFAULT 0',
         'discount' => 'REAL NOT NULL DEFAULT 0',
+        'cancelled_at' => 'TEXT',
     ] as $name => $def) {
         if (!in_array($name, $cols, true)) {
             $pdo->exec("ALTER TABLE rentals ADD COLUMN $name $def");
         }
     }
+
+    // Starsza tabela rentals ma CHECK bez statusu 'cancelled'. SQLite nie zmienia ograniczeń,
+    // więc przebudowujemy tabelę (jednorazowo, z zachowaniem wszystkich danych).
+    $ddl = (string) $pdo->query("SELECT sql FROM sqlite_master WHERE type='table' AND name='rentals'")->fetchColumn();
+    if (!str_contains($ddl, "'cancelled'")) {
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        try {
+            $pdo->exec('BEGIN');
+            $pdo->exec("
+                CREATE TABLE rentals_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    car_id INTEGER NOT NULL REFERENCES cars(id),
+                    customer_id INTEGER NOT NULL REFERENCES customers(id),
+                    start_date TEXT NOT NULL,
+                    end_date TEXT NOT NULL,
+                    return_date TEXT,
+                    daily_rate REAL NOT NULL,
+                    total_cost REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned','cancelled')),
+                    promo_code TEXT,
+                    promo_percent INTEGER NOT NULL DEFAULT 0,
+                    discount REAL NOT NULL DEFAULT 0,
+                    cancelled_at TEXT
+                )
+            ");
+            $pdo->exec('INSERT INTO rentals_new (id, car_id, customer_id, start_date, end_date, return_date, daily_rate, total_cost, status, promo_code, promo_percent, discount, cancelled_at)
+                        SELECT id, car_id, customer_id, start_date, end_date, return_date, daily_rate, total_cost, status, promo_code, promo_percent, discount, cancelled_at FROM rentals');
+            $pdo->exec('DROP TABLE rentals');
+            $pdo->exec('ALTER TABLE rentals_new RENAME TO rentals');
+            $pdo->exec('COMMIT');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        } finally {
+            $pdo->exec('PRAGMA foreign_keys = ON');
+        }
+    }
+
+    // opinie: jedna na zakończone wypożyczenie
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rental_id INTEGER NOT NULL UNIQUE REFERENCES rentals(id) ON DELETE CASCADE,
+            car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+            customer_id INTEGER NOT NULL REFERENCES customers(id),
+            rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+            comment TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_reviews_car ON reviews(car_id);
+    ");
 }
 
 function seed_promos(PDO $pdo): void

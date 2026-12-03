@@ -3,13 +3,44 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DriveDesk — wypożyczalnia samochodów</title>
+  <title>DriveDesk — wynajem samochodów</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <link rel="stylesheet" href="assets/drivedesk.css">
 </head>
 <body>
+  <header class="topbar">
+    <div class="wrap bar-in">
+      <a class="brand" id="homeLink" href="#">
+        <img src="assets/logo.svg" alt="" width="38" height="38">
+        <b>Drive<span>Desk</span></b>
+      </a>
+      <nav id="nav">
+        <button data-view="home" data-roles="guest user">Szukaj aut</button>
+        <button data-view="favorites" data-roles="user">Ulubione</button>
+        <button data-view="dashboard" data-roles="admin">Dashboard</button>
+        <button data-view="cars" data-roles="admin">Flota</button>
+        <button data-view="customers" data-roles="admin">Klienci</button>
+        <button data-view="rentals" data-roles="user admin">Moje wypożyczenia</button>
+        <button data-view="users" data-roles="admin">Panel admina</button>
+        <button data-view="promos" data-roles="guest user admin">Promocje</button>
+        <button data-view="help" data-roles="guest user admin">Jak wynająć</button>
+      </nav>
+      <div class="acct" id="acct"></div>
+    </div>
+  </header>
+
+  <main id="view"></main>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <div class="brand"><img src="assets/logo.svg" alt="" width="34" height="34"><b>Drive<span>Desk</span></b></div>
+      <p>System wynajmu samochodów — projekt edukacyjny.<br>Node.js → PHP · SQLite · HTML/CSS/JS</p>
+    </div>
+  </footer>
+
   <div id="auth" class="auth" hidden>
     <div class="auth-card">
+      <button type="button" class="x" id="authClose" aria-label="Zamknij">×</button>
       <div class="auth-brand"><img src="assets/logo.svg" alt="" width="46" height="46"><b>Drive<span>Desk</span></b></div>
       <div class="tabs">
         <button type="button" data-tab="login" class="on">Logowanie</button>
@@ -20,7 +51,7 @@
         <label>E-mail<input name="email" type="email" autocomplete="username"><div class="field-error" data-err="email"></div></label>
         <label>Hasło<input name="password" type="password" autocomplete="current-password"><div class="field-error" data-err="password"></div></label>
         <p class="form-error" hidden></p>
-        <button class="primary wide" type="submit">Zaloguj się</button>
+        <button class="cta wide" type="submit">Zaloguj się</button>
       </form>
 
       <form id="regForm" data-path="/auth/register" hidden novalidate>
@@ -38,47 +69,9 @@
           <label>Powtórz hasło<input name="password2" type="password" autocomplete="new-password"><div class="field-error" data-err="password2"></div></label>
         </div>
         <p class="form-error" hidden></p>
-        <button class="primary wide" type="submit">Załóż konto</button>
+        <button class="cta wide" type="submit">Załóż konto</button>
       </form>
     </div>
-  </div>
-
-  <div id="app" hidden>
-  <aside class="side">
-    <div class="brand">
-      <img src="assets/logo.svg" alt="" width="40" height="40">
-      <div><b>Drive<span>Desk</span></b><small>Wypożyczalnia aut</small></div>
-    </div>
-    <nav id="nav">
-      <button data-view="dashboard" data-role="admin" class="active">
-        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Dashboard</button>
-      <button data-view="cars">
-        <svg viewBox="0 0 24 24"><path d="M4 15l1.6-5a2 2 0 0 1 1.9-1.4h9a2 2 0 0 1 1.9 1.4L20 15v4h-3v-1.5H7V19H4z"/><circle cx="7.5" cy="14" r=".8"/><circle cx="16.5" cy="14" r=".8"/></svg>Samochody</button>
-      <button data-view="customers" data-role="admin">
-        <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><path d="M16 5a3.2 3.2 0 0 1 0 6M18 14.8c2 .7 3.2 2.4 3.5 5.2"/></svg>Klienci</button>
-      <button data-view="rentals">
-        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M9 15l2 2 4-4"/></svg>Wypożyczenia</button>
-      <button data-view="users" data-role="admin">
-        <svg viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8.1-7.5 9.5-4.4-1.4-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg>Panel admina</button>
-      <button data-view="promos">
-        <svg viewBox="0 0 24 24"><path d="M3.5 12.5V5a1.5 1.5 0 0 1 1.5-1.5h7.5l8 8a1.5 1.5 0 0 1 0 2.1l-6.9 6.9a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.3"/></svg>Promocje</button>
-      <button data-view="help">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17v.1"/></svg>Jak wynająć auto</button>
-    </nav>
-    <div class="userbox">
-      <div class="avatar" id="uAv"></div>
-      <div class="uinfo"><b id="uName"></b><small id="uRole"></small></div>
-    </div>
-    <div class="side-actions">
-      <button type="button" id="pwBtn">Zmień hasło</button>
-      <button type="button" id="logoutBtn">Wyloguj</button>
-    </div>
-    <div class="side-foot" id="clock"></div>
-  </aside>
-
-  <div class="content">
-    <main id="view"></main>
-  </div>
   </div>
 
   <dialog id="dlg">

@@ -1,6 +1,0 @@
-# Wyłącza cache dla plików interfejsu, żeby po aktualizacji zawsze ładowała się nowa wersja
-<IfModule mod_headers.c>
-    <FilesMatch "\.(html|css|js|svg)$">
-        Header set Cache-Control "no-cache, must-revalidate"
-    </FilesMatch>
-</IfModule>

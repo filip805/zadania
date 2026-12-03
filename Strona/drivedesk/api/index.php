@@ -58,6 +58,87 @@ function str_field(array $in, string $key, string $label, array &$errors, int $m
     return $v;
 }
 
+const PHOTO_DIR = __DIR__ . '/../uploads/cars';
+const PHOTO_URL = 'uploads/cars';
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+
+function delete_photo_file(?string $photo): void
+{
+    if (!$photo || !preg_match('#^uploads/cars/[A-Za-z0-9_.-]+$#', $photo)) {
+        return;
+    }
+    $file = __DIR__ . '/../' . $photo;
+    if (is_file($file)) {
+        @unlink($file);
+    }
+}
+
+/** Waliduje wgrany plik i zapisuje go; zwraca ścieżkę względną (np. uploads/cars/car5_ab12.jpg). */
+function save_car_photo(?array $file, int $carId): string
+{
+    if ($file === null || !isset($file['error'])) {
+        fail('Nie wybrano pliku albo przekracza on limit serwera (post_max_size).', 422, ['photo' => 'Nie wybrano pliku albo jest za duży.']);
+    }
+    if (is_array($file['error'])) {
+        fail('Wyślij jeden plik.', 422, ['photo' => 'Wyślij jeden plik.']);
+    }
+    $err = (int) $file['error'];
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+        fail('Plik jest za duży.', 422, ['photo' => 'Plik jest za duży (max 5 MB).']);
+    }
+    if ($err !== UPLOAD_ERR_OK) {
+        fail('Nie udało się wgrać pliku.', 422, ['photo' => 'Nie udało się wgrać pliku (kod ' . $err . ').']);
+    }
+    $tmp = (string) $file['tmp_name'];
+    if (!is_uploaded_file($tmp)) {
+        fail('Nieprawidłowy plik.', 422, ['photo' => 'Nieprawidłowy plik.']);
+    }
+    if ((int) $file['size'] > PHOTO_MAX_BYTES) {
+        fail('Plik jest za duży.', 422, ['photo' => 'Plik jest za duży (max 5 MB).']);
+    }
+    $info = @getimagesize($tmp);
+    $types = [IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', IMAGETYPE_WEBP => 'webp'];
+    if (!$info || !isset($types[$info[2]])) {
+        fail('Nieobsługiwany format.', 422, ['photo' => 'Dozwolone formaty: JPG, PNG, WebP.']);
+    }
+    if ($info[0] * $info[1] > 40_000_000) {
+        fail('Obraz jest zbyt duży.', 422, ['photo' => 'Obraz ma zbyt dużą rozdzielczość.']);
+    }
+    if (!is_dir(PHOTO_DIR) && !mkdir(PHOTO_DIR, 0775, true) && !is_dir(PHOTO_DIR)) {
+        fail('Nie można utworzyć katalogu na zdjęcia.', 500);
+    }
+    $name = sprintf('car%d_%s.%s', $carId, bin2hex(random_bytes(6)), $types[$info[2]]);
+    if (!move_uploaded_file($tmp, PHOTO_DIR . '/' . $name)) {
+        fail('Nie udało się zapisać pliku (sprawdź uprawnienia katalogu uploads/).', 500);
+    }
+    return PHOTO_URL . '/' . $name;
+}
+
+// średnia ocen i liczba opinii dołączane do aut (alias tabeli: c)
+const CAR_RATING_COLS = '(SELECT ROUND(AVG(v.rating), 1) FROM reviews v WHERE v.car_id = c.id) AS rating_avg, (SELECT COUNT(*) FROM reviews v WHERE v.car_id = c.id) AS rating_count';
+
+function rental_number(int $id): string
+{
+    return 'WYP-' . str_pad((string) $id, 6, '0', STR_PAD_LEFT);
+}
+
+function validate_review(array $in): array
+{
+    $e = [];
+    $rating = filter_var($in['rating'] ?? null, FILTER_VALIDATE_INT);
+    if ($rating === false || $rating < 1 || $rating > 5) {
+        $e['rating'] = 'Wybierz ocenę od 1 do 5 gwiazdek.';
+    }
+    $comment = trim((string) ($in['comment'] ?? ''));
+    if (mb_strlen($comment) > 1000) {
+        $e['comment'] = 'Komentarz jest za długi (max 1000 znaków).';
+    }
+    if ($e) {
+        fail('Błędy walidacji.', 422, $e);
+    }
+    return ['rating' => $rating, 'comment' => $comment === '' ? null : $comment];
+}
+
 function days_between(DateTimeImmutable $a, DateTimeImmutable $b): int
 {
     return (int) $a->diff($b)->format('%r%a');
@@ -75,7 +156,14 @@ function validate_car(array $in): array
         'year' => filter_var($in['year'] ?? null, FILTER_VALIDATE_INT),
         'daily_rate' => filter_var($in['daily_rate'] ?? null, FILTER_VALIDATE_FLOAT),
         'status' => (string) ($in['status'] ?? 'available'),
+        'description' => trim((string) ($in['description'] ?? '')),
     ];
+    if (mb_strlen($car['description']) > 2000) {
+        $e['description'] = 'Opis jest za długi (max 2000 znaków).';
+    }
+    if ($car['description'] === '') {
+        $car['description'] = null;
+    }
     $max = (int) date('Y') + 1;
     if ($car['year'] === false || $car['year'] < 1980 || $car['year'] > $max) {
         $e['year'] = "Rok produkcji musi być liczbą z zakresu 1980–$max.";
@@ -286,6 +374,55 @@ try {
             respond(['ok' => true]);
         }
 
+        if ($action === 'profile' && in_array($method, ['GET', 'PUT'], true)) {
+            $u = current_user($pdo);
+            if (!$u) fail('Zaloguj się, aby kontynuować.', 401);
+            $cust = null;
+            if ($u['customer_id']) {
+                $st = $pdo->prepare('SELECT * FROM customers WHERE id = ?');
+                $st->execute([$u['customer_id']]);
+                $cust = $st->fetch() ?: null;
+            }
+            if ($method === 'GET') {
+                respond(['email' => $u['email'], 'has_customer' => $cust !== null, 'phone' => $cust['phone'] ?? null, 'license_number' => $cust['license_number'] ?? null]);
+            }
+            $errs = [];
+            $email = strtolower(trim((string) ($in['email'] ?? '')));
+            if ($email === '') $errs['email'] = 'E-mail jest wymagany.';
+            elseif (mb_strlen($email) > 150) $errs['email'] = 'E-mail jest za długi (max 150 znaków).';
+            elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) $errs['email'] = 'Nieprawidłowy adres e-mail.';
+            $phone = $license = null;
+            if ($cust) {
+                $phone = str_field($in, 'phone', 'Telefon', $errs, 30);
+                $license = str_field($in, 'license_number', 'Numer prawa jazdy', $errs, 30);
+                if (!isset($errs['phone']) && !preg_match('/^[0-9+\-\s()]{6,30}$/', $phone)) $errs['phone'] = 'Nieprawidłowy numer telefonu.';
+            }
+            // zmiana loginu (e-maila) wymaga potwierdzenia hasłem
+            $emailChanged = !isset($errs['email']) && $email !== $u['email'];
+            if ($emailChanged) {
+                $st = $pdo->prepare('SELECT password_hash FROM users WHERE id = ?');
+                $st->execute([$u['id']]);
+                if (!password_verify((string) ($in['current_password'] ?? ''), (string) $st->fetchColumn())) {
+                    $errs['current_password'] = 'Aby zmienić e-mail, podaj aktualne hasło.';
+                }
+            }
+            if ($errs) fail('Błędy walidacji.', 422, $errs);
+            try {
+                $pdo->exec('BEGIN');
+                if ($emailChanged) {
+                    $pdo->prepare('UPDATE users SET email = ? WHERE id = ?')->execute([$email, $u['id']]);
+                    if ($cust) $pdo->prepare('UPDATE customers SET email = ? WHERE id = ?')->execute([$email, $cust['id']]);
+                }
+                if ($cust) $pdo->prepare('UPDATE customers SET phone = ?, license_number = ? WHERE id = ?')->execute([$phone, $license, $cust['id']]);
+                $pdo->exec('COMMIT');
+            } catch (PDOException $ex) {
+                if ($pdo->inTransaction()) $pdo->exec('ROLLBACK');
+                if (unique_violation($ex)) fail('Ten adres e-mail jest już zajęty.', 409, ['email' => 'Ten adres e-mail jest już zajęty.']);
+                throw $ex;
+            }
+            respond(['user' => user_payload($pdo, current_user($pdo))]);
+        }
+
         if ($action === 'password' && $method === 'PUT') {
             $u = current_user($pdo);
             if (!$u) fail('Zaloguj się, aby kontynuować.', 401);
@@ -305,16 +442,18 @@ try {
 
     // ===== wymagane logowanie + uprawnienia =====
     $user = current_user($pdo);
-    if (!$user) fail('Zaloguj się, aby kontynuować.', 401);
-    $isAdmin = $user['role'] === 'admin';
+    // Przeglądanie floty i promocji jest publiczne (bez danych osobowych); reszta wymaga logowania.
+    $publicRead = $method === 'GET' && in_array($resource, ['cars', 'promos'], true);
+    if (!$user && !$publicRead) fail('Zaloguj się, aby kontynuować.', 401);
+    $isAdmin = $user && $user['role'] === 'admin';
     $adminOnly = match (true) {
         in_array($resource, ['dashboard', 'customers', 'users'], true) => true,
         $resource === 'cars' && $method !== 'GET' => true,
         $resource === 'promos' && $method !== 'GET' => true,
-        $resource === 'rentals' && $id !== null => true,   // zwrot auta
+        $resource === 'rentals' && $id !== null && !in_array($action, ['cancel', 'receipt'], true) => true,   // zwrot auta
         default => false,
     };
-    if ($adminOnly && !$isAdmin) fail('Brak uprawnień do tej operacji.', 403);
+    if ($adminOnly && !$isAdmin) fail($user ? 'Brak uprawnień do tej operacji.' : 'Zaloguj się, aby kontynuować.', $user ? 403 : 401);
 
     switch ($resource) {
         // ===== dashboard =====
@@ -346,17 +485,64 @@ try {
                 $to = valid_date($_GET['to'] ?? null);
                 if (!$from || !$to) fail('Podaj daty from i to w formacie RRRR-MM-DD.', 422);
                 if ($to <= $from) fail('Data końca musi być późniejsza niż data początku.', 422);
-                $cars = $pdo->query("SELECT * FROM cars WHERE status='available' ORDER BY brand, model")->fetchAll();
+                $cars = $pdo->query("SELECT c.*, " . CAR_RATING_COLS . " FROM cars c WHERE c.status='available' ORDER BY c.brand, c.model")->fetchAll();
                 $free = array_values(array_filter($cars, fn($c) => car_is_free($pdo, (int) $c['id'], $from->format('Y-m-d'), $to->format('Y-m-d'))));
                 respond($free);
             }
+            // --- zdjęcie auta (tylko admin; patrz $adminOnly) ---
+            if ($id !== null && $action === 'photo' && $method === 'POST') {
+                $st = $pdo->prepare('SELECT photo FROM cars WHERE id=?');
+                $st->execute([$id]);
+                $row = $st->fetch();
+                if (!$row) fail('Nie znaleziono auta.', 404);
+                $new = save_car_photo($_FILES['photo'] ?? null, $id);
+                $pdo->prepare('UPDATE cars SET photo=? WHERE id=?')->execute([$new, $id]);
+                delete_photo_file($row['photo']);
+                respond(['id' => $id, 'photo' => $new]);
+            }
+            if ($id !== null && $action === 'photo' && $method === 'DELETE') {
+                $st = $pdo->prepare('SELECT photo FROM cars WHERE id=?');
+                $st->execute([$id]);
+                $row = $st->fetch();
+                if (!$row) fail('Nie znaleziono auta.', 404);
+                $pdo->prepare('UPDATE cars SET photo=NULL WHERE id=?')->execute([$id]);
+                delete_photo_file($row['photo']);
+                respond(['id' => $id, 'photo' => null]);
+            }
+            // --- zajęte terminy auta (publiczne, bez danych osobowych) ---
+            if ($id !== null && $action === 'bookings' && $method === 'GET') {
+                $ex = $pdo->prepare('SELECT 1 FROM cars WHERE id=?');
+                $ex->execute([$id]);
+                if (!$ex->fetch()) fail('Nie znaleziono auta.', 404);
+                $st = $pdo->prepare("SELECT start_date, end_date FROM rentals WHERE car_id=? AND status='active' AND end_date >= ? ORDER BY start_date");
+                $st->execute([$id, date('Y-m-d')]);
+                respond($st->fetchAll());
+            }
+            if ($id !== null && $action === 'reviews' && $method === 'GET') {
+                $ex = $pdo->prepare('SELECT 1 FROM cars WHERE id=?');
+                $ex->execute([$id]);
+                if (!$ex->fetch()) fail('Nie znaleziono auta.', 404);
+                $st = $pdo->prepare("SELECT v.id, v.rating, v.comment, v.created_at, cu.first_name || ' ' || substr(cu.last_name, 1, 1) || '.' AS author
+                    FROM reviews v JOIN customers cu ON cu.id = v.customer_id WHERE v.car_id = ? ORDER BY v.created_at DESC, v.id DESC");
+                $st->execute([$id]);
+                $items = $st->fetchAll();
+                $n = count($items);
+                respond(['avg' => $n ? round(array_sum(array_column($items, 'rating')) / $n, 1) : null, 'count' => $n, 'items' => $items]);
+            }
+            if ($id !== null && $action === null && $method === 'GET') {
+                $st = $pdo->prepare('SELECT c.*, ' . CAR_RATING_COLS . ' FROM cars c WHERE c.id=?');
+                $st->execute([$id]);
+                $row = $st->fetch();
+                if (!$row) fail('Nie znaleziono auta.', 404);
+                respond($row);
+            }
             if ($method === 'GET' && $id === null) {
-                respond($pdo->query('SELECT * FROM cars ORDER BY brand, model')->fetchAll());
+                respond($pdo->query('SELECT c.*, ' . CAR_RATING_COLS . ' FROM cars c ORDER BY c.brand, c.model')->fetchAll());
             }
             if ($method === 'POST' && $id === null) {
                 $c = validate_car(body());
                 try {
-                    $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status) VALUES (:brand,:model,:plate,:year,:daily_rate,:status)')->execute($c);
+                    $pdo->prepare('INSERT INTO cars (brand, model, plate, year, daily_rate, status, description) VALUES (:brand,:model,:plate,:year,:daily_rate,:status,:description)')->execute($c);
                 } catch (PDOException $e) {
                     if (unique_violation($e)) fail('Auto o takim numerze rejestracyjnym już istnieje.', 409);
                     throw $e;
@@ -366,7 +552,7 @@ try {
             if ($id !== null && $method === 'PUT') {
                 $c = validate_car(body());
                 try {
-                    $st = $pdo->prepare('UPDATE cars SET brand=:brand, model=:model, plate=:plate, year=:year, daily_rate=:daily_rate, status=:status WHERE id=:id');
+                    $st = $pdo->prepare('UPDATE cars SET brand=:brand, model=:model, plate=:plate, year=:year, daily_rate=:daily_rate, status=:status, description=:description WHERE id=:id');
                     $st->execute($c + ['id' => $id]);
                 } catch (PDOException $e) {
                     if (unique_violation($e)) fail('Auto o takim numerze rejestracyjnym już istnieje.', 409);
@@ -379,9 +565,71 @@ try {
                 $s = $pdo->prepare('SELECT COUNT(*) FROM rentals WHERE car_id=?');
                 $s->execute([$id]);
                 if ((int) $s->fetchColumn() > 0) fail('Nie można usunąć auta, które ma historię wypożyczeń.', 409);
+                $ph = $pdo->prepare('SELECT photo FROM cars WHERE id=?');
+                $ph->execute([$id]);
+                $photo = $ph->fetchColumn();
                 $st = $pdo->prepare('DELETE FROM cars WHERE id=?');
                 $st->execute([$id]);
                 if ($st->rowCount() === 0) fail('Nie znaleziono auta.', 404);
+                delete_photo_file($photo ?: null);
+                respond(['deleted' => $id]);
+            }
+            fail('Nieznany endpoint.', 404);
+
+        // ===== favorites (każdy zalogowany widzi tylko własne) =====
+        case 'favorites':
+            if ($method === 'GET' && $id === null) {
+                $st = $pdo->prepare('SELECT c.*, ' . CAR_RATING_COLS . ' FROM favorites f JOIN cars c ON c.id = f.car_id WHERE f.user_id = ? ORDER BY f.created_at DESC, c.brand, c.model');
+                $st->execute([$user['id']]);
+                respond($st->fetchAll());
+            }
+            if ($id !== null && $method === 'PUT') {
+                $ex = $pdo->prepare('SELECT 1 FROM cars WHERE id=?');
+                $ex->execute([$id]);
+                if (!$ex->fetch()) fail('Nie znaleziono auta.', 404);
+                $pdo->prepare('INSERT OR IGNORE INTO favorites (user_id, car_id) VALUES (?,?)')->execute([$user['id'], $id]);
+                respond(['car_id' => $id, 'favorite' => true]);
+            }
+            if ($id !== null && $method === 'DELETE') {
+                $pdo->prepare('DELETE FROM favorites WHERE user_id=? AND car_id=?')->execute([$user['id'], $id]);
+                respond(['car_id' => $id, 'favorite' => false]);
+            }
+            fail('Nieznany endpoint.', 404);
+
+        // ===== reviews (opinie po zakończonym wypożyczeniu) =====
+        case 'reviews':
+            if ($method === 'POST' && $id === null) {
+                if (!$user['customer_id']) fail('Opinie mogą wystawiać tylko klienci.', 403);
+                $in = body();
+                $rid = filter_var($in['rental_id'] ?? null, FILTER_VALIDATE_INT);
+                if ($rid === false) fail('Błędy walidacji.', 422, ['rental_id' => 'Wybierz wypożyczenie.']);
+                $rev = validate_review($in);
+                $st = $pdo->prepare('SELECT * FROM rentals WHERE id=?');
+                $st->execute([$rid]);
+                $r = $st->fetch();
+                if (!$r || (int) $r['customer_id'] !== (int) $user['customer_id']) fail('Nie znaleziono wypożyczenia.', 404);
+                if ($r['status'] !== 'returned') fail('Opinię można dodać dopiero po zakończeniu wypożyczenia.', 409);
+                try {
+                    $pdo->prepare('INSERT INTO reviews (rental_id, car_id, customer_id, rating, comment) VALUES (?,?,?,?,?)')
+                        ->execute([$rid, $r['car_id'], $r['customer_id'], $rev['rating'], $rev['comment']]);
+                } catch (PDOException $e) {
+                    if (unique_violation($e)) fail('Do tego wypożyczenia dodano już opinię.', 409);
+                    throw $e;
+                }
+                respond(['id' => (int) $pdo->lastInsertId()] + $rev, 201);
+            }
+            if ($id !== null && in_array($method, ['PUT', 'DELETE'], true)) {
+                $st = $pdo->prepare('SELECT * FROM reviews WHERE id=?');
+                $st->execute([$id]);
+                $rv = $st->fetch();
+                $own = $rv && (int) $rv['customer_id'] === (int) $user['customer_id'];
+                if (!$rv || !($own || ($isAdmin && $method === 'DELETE'))) fail('Nie znaleziono opinii.', 404);
+                if ($method === 'PUT') {
+                    $rev = validate_review(body());
+                    $pdo->prepare('UPDATE reviews SET rating=?, comment=? WHERE id=?')->execute([$rev['rating'], $rev['comment'], $id]);
+                    respond(['id' => $id] + $rev);
+                }
+                $pdo->prepare('DELETE FROM reviews WHERE id=?')->execute([$id]);
                 respond(['deleted' => $id]);
             }
             fail('Nieznany endpoint.', 404);
@@ -505,7 +753,10 @@ try {
                 $where = $isAdmin ? '' : 'WHERE r.customer_id = ' . (int) $user['customer_id'];
                 respond($pdo->query("
                     SELECT r.*, c.brand, c.model, c.plate,
-                           cu.first_name || ' ' || cu.last_name AS customer_name
+                           cu.first_name || ' ' || cu.last_name AS customer_name,
+                           (SELECT v.id FROM reviews v WHERE v.rental_id = r.id) AS review_id,
+                           (SELECT v.rating FROM reviews v WHERE v.rental_id = r.id) AS review_rating,
+                           (SELECT v.comment FROM reviews v WHERE v.rental_id = r.id) AS review_comment
                     FROM rentals r
                     JOIN cars c ON c.id = r.car_id
                     JOIN customers cu ON cu.id = r.customer_id
@@ -564,12 +815,57 @@ try {
                 $pdo->exec('COMMIT');
                 respond(['id' => $newId, 'days' => $days, 'discount' => $discount, 'total_cost' => $total], 201);
             }
+            if ($id !== null && $action === 'cancel' && $method === 'PUT') {
+                $st = $pdo->prepare('SELECT * FROM rentals WHERE id=?');
+                $st->execute([$id]);
+                $r = $st->fetch();
+                if (!$r || (!$isAdmin && (int) $r['customer_id'] !== (int) $user['customer_id'])) fail('Nie znaleziono wypożyczenia.', 404);
+                if ($r['status'] === 'cancelled') fail('To wypożyczenie zostało już anulowane.', 409);
+                if ($r['status'] !== 'active') fail('Można anulować tylko aktywne wypożyczenie.', 409);
+                if ($r['start_date'] <= date('Y-m-d')) fail('Wypożyczenie już się rozpoczęło — nie można go anulować.', 409);
+                $pdo->prepare("UPDATE rentals SET status='cancelled', cancelled_at=? WHERE id=? AND status='active'")->execute([date('Y-m-d H:i:s'), $id]);
+                respond(['id' => $id, 'status' => 'cancelled']);
+            }
+            if ($id !== null && $action === 'receipt' && $method === 'GET') {
+                $st = $pdo->prepare('SELECT r.*, c.brand, c.model, c.plate, c.year, cu.first_name, cu.last_name
+                    FROM rentals r JOIN cars c ON c.id = r.car_id JOIN customers cu ON cu.id = r.customer_id WHERE r.id = ?');
+                $st->execute([$id]);
+                $r = $st->fetch();
+                if (!$r || (!$isAdmin && (int) $r['customer_id'] !== (int) $user['customer_id'])) fail('Nie znaleziono wypożyczenia.', 404);
+                $start = new DateTimeImmutable($r['start_date']);
+                $planned = days_between($start, new DateTimeImmutable($r['end_date']));
+                $days = $planned;
+                if ($r['status'] === 'returned' && $r['return_date']) {
+                    $days = max($planned, days_between($start, new DateTimeImmutable($r['return_date'])));
+                }
+                respond([
+                    'id' => (int) $r['id'],
+                    'number' => rental_number((int) $r['id']),
+                    'status' => $r['status'],
+                    'issued_at' => date('Y-m-d'),
+                    'customer_name' => $r['first_name'] . ' ' . $r['last_name'],
+                    'car' => ['brand' => $r['brand'], 'model' => $r['model'], 'plate' => $r['plate'], 'year' => (int) $r['year']],
+                    'start_date' => $r['start_date'],
+                    'end_date' => $r['end_date'],
+                    'return_date' => $r['return_date'],
+                    'cancelled_at' => $r['cancelled_at'],
+                    'days' => $days,
+                    'daily_rate' => (float) $r['daily_rate'],
+                    'gross' => round($days * (float) $r['daily_rate'], 2),
+                    'promo_code' => $r['promo_code'],
+                    'promo_percent' => (int) $r['promo_percent'],
+                    'discount' => (float) $r['discount'],
+                    'total_cost' => (float) $r['total_cost'],
+                    'payable' => $r['status'] === 'cancelled' ? 0.0 : (float) $r['total_cost'],
+                ]);
+            }
             if ($id !== null && $action === 'return' && $method === 'PUT') {
                 $st = $pdo->prepare('SELECT * FROM rentals WHERE id=?');
                 $st->execute([$id]);
                 $r = $st->fetch();
                 if (!$r) fail('Nie znaleziono wypożyczenia.', 404);
                 if ($r['status'] === 'returned') fail('To wypożyczenie zostało już zakończone.', 409);
+                if ($r['status'] === 'cancelled') fail('To wypożyczenie zostało anulowane.', 409);
 
                 $in = body();
                 $ret = isset($in['return_date']) && $in['return_date'] !== ''
