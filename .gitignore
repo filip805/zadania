@@ -2,3 +2,4 @@ data/*.db
 data/*.db-journal
 uploads/cars/*
 !uploads/cars/.gitkeep
+data/mail.log

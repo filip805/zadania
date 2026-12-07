@@ -1,6 +1,11 @@
 # Wyłącza cache dla plików interfejsu, żeby po aktualizacji zawsze ładowała się nowa wersja
 <IfModule mod_headers.c>
-    <FilesMatch "\.(html|css|js|svg)$">
+    <FilesMatch "\.(html|css|js|svg|webmanifest)$">
         Header set Cache-Control "no-cache, must-revalidate"
     </FilesMatch>
+</IfModule>
+
+# manifest aplikacji (instalacja PWA)
+<IfModule mod_mime.c>
+    AddType application/manifest+json .webmanifest
 </IfModule>

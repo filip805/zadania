@@ -9,6 +9,11 @@ const todayStr = (offset = 0) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+const plDate = s => (s ? String(s).slice(0, 10).split('-').reverse().join('.') : '');
+const plural = (n, [one, few, many]) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14) ? few : many);
+const starsHtml = v => `<span class="stars" style="--p:${Math.round(Number(v) / 5 * 100)}%" role="img" aria-label="Ocena ${v} na 5">★★★★★</span>`;
+const avgFmt = v => Number(v).toLocaleString('pl-PL', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
 async function api(method, path, body) {
   const res = await fetch(API + path, {
     method,
@@ -43,6 +48,12 @@ function openForm({ title, fields, values = {}, submitLabel = 'Zapisz', hint = '
   $('#dlgBody').innerHTML = (hint ? `<div class="hint" id="dlgHint">${hint}</div>` : '') + fields.map(f => {
     const v = values[f.name] ?? f.default ?? '';
     let input;
+    if (f.type === 'stars') {
+      const cur = Number(v) || 0;
+      return `<div class="fld"><span class="fld-l">${esc(f.label)}</span><div class="stars-in" role="radiogroup" aria-label="${esc(f.label)}">${[5, 4, 3, 2, 1].map(n =>
+        `<input type="radio" name="${f.name}" id="star${n}" value="${n}" ${cur === n ? 'checked' : ''}><label for="star${n}" title="${n} z 5">★</label>`).join('')}</div>
+        <div class="field-error" data-err="${f.name}"></div></div>`;
+    }
     if (f.type === 'file') {
       // pole pliku poza <label>, żeby checkbox „usuń” nie przejmował kliknięć
       return `<div class="fld"><span class="fld-l">${esc(f.label)}</span>
@@ -122,16 +133,133 @@ function addFilter(statusOptions) {
   apply();
 }
 
+// ---------- eksport CSV (tylko administrator, w całości po stronie przeglądarki) ----------
+function downloadCsv(filename, header, rows) {
+  // średnik + BOM, żeby polski Excel poprawnie czytał kolumny i ogonki;
+  // komórki zaczynające się od = + - @ dostają apostrof (ochrona przed formułami w Excelu)
+  const cell = v => {
+    let t = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return /[";\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
+  const csv = '\ufeff' + [header, ...rows].map(r => r.map(cell).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------- tryb ciemny ----------
+(function () {
+  const btn = $('#themeBtn');
+  const apply = t => {
+    document.documentElement.dataset.theme = t;
+    if (!btn) return;
+    const label = t === 'dark' ? 'Włącz tryb jasny' : 'Włącz tryb ciemny';
+    btn.textContent = t === 'dark' ? '☀️' : '🌙';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  };
+  apply(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+  if (btn) btn.onclick = () => {
+    const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    apply(t);
+    try { localStorage.setItem('dd-theme', t); } catch (e) { /* tryb prywatny: bez zapamiętywania */ }
+  };
+})();
+
+// ---------- płatność online (bramka testowa) ----------
+function luhn(n) {
+  let sum = 0, alt = false;
+  for (let i = n.length - 1; i >= 0; i--) {
+    let x = Number(n[i]);
+    if (alt) { x *= 2; if (x > 9) x -= 9; }
+    sum += x; alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+function checkPayment(d) {
+  const e = {};
+  let last4 = null, num = '';
+  if (d.method === 'card') {
+    num = String(d.card_number || '').replace(/[\s-]/g, '');
+    if (!/^\d{13,19}$/.test(num) || !luhn(num)) e.card_number = 'Nieprawidłowy numer karty.';
+    else last4 = num.slice(-4);
+    const m = String(d.card_exp || '').match(/^\s*(\d{1,2})\s*\/\s*(\d{2})\s*$/);
+    if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) e.card_exp = 'Podaj datę w formacie MM/RR.';
+    else if (new Date(2000 + Number(m[2]), Number(m[1]), 1) <= new Date()) e.card_exp = 'Ta karta straciła ważność.';
+    if (!/^\d{3,4}$/.test(String(d.card_cvc || '').trim())) e.card_cvc = 'CVC ma 3 lub 4 cyfry.';
+  } else if (d.method === 'blik') {
+    if (!/^\d{6}$/.test(String(d.blik_code || '').replace(/\s/g, ''))) e.blik_code = 'Kod BLIK ma 6 cyfr.';
+  }
+  return { errors: e, last4, num };
+}
+
+function payRental(r, due, admin) {
+  const methods = [['card', 'Karta płatnicza'], ['blik', 'BLIK'], ['transfer', 'Szybki przelew']];
+  if (admin) methods.push(['cash', 'Gotówka / terminal w wypożyczalni']);
+  openForm({
+    title: `Płatność ${money(due)}`,
+    submitLabel: `Zapłać ${money(due)}`,
+    hint: admin
+      ? `Zarejestruj wpłatę za ${esc(r.brand)} ${esc(r.model)} (WYP-${String(r.id).padStart(6, '0')}).`
+      : '🔒 <b>Tryb testowy</b> — żadne prawdziwe pieniądze nie są pobierane, a dane karty nie opuszczają przeglądarki. Karta testowa: <b>4242 4242 4242 4242</b>, dowolna przyszła data i CVC. Numer <b>4000 0000 0000 0002</b> symuluje odrzucenie. BLIK: dowolny 6-cyfrowy kod.',
+    fields: [
+      { name: 'method', label: 'Metoda płatności', type: 'select', options: methods },
+      { name: 'card_number', label: 'Numer karty' },
+      { name: 'card_exp', label: 'Ważna do (MM/RR)' },
+      { name: 'card_cvc', label: 'CVC' },
+      { name: 'blik_code', label: 'Kod BLIK (6 cyfr)' },
+    ],
+    onReady: form => {
+      const sel = form.querySelector('[name=method]');
+      const lab = n => form.querySelector(`[name=${n}]`).closest('label');
+      const toggle = () => {
+        const m = sel.value;
+        ['card_number', 'card_exp', 'card_cvc'].forEach(n => (lab(n).hidden = m !== 'card'));
+        lab('blik_code').hidden = m !== 'blik';
+      };
+      form.querySelector('[name=card_number]').addEventListener('input', ev => {
+        ev.target.value = ev.target.value.replace(/[^\d ]/g, '').replace(/\s+/g, '').replace(/(.{4})/g, '$1 ').trim().slice(0, 23);
+      });
+      form.querySelector('[name=card_number]').autocomplete = 'off';
+      sel.addEventListener('change', toggle);
+      toggle();
+    },
+    onSubmit: async d => {
+      const { errors, last4, num } = checkPayment(d);
+      if (Object.keys(errors).length) { const err = new Error('Popraw dane płatności.'); err.details = errors; throw err; }
+      const btn = $('#dlgForm button.primary');
+      const label = btn.textContent;
+      btn.disabled = true; btn.textContent = 'Przetwarzanie…';
+      try {
+        await new Promise(res => setTimeout(res, 900));
+        if (num === '4000000000000002') throw new Error('Płatność odrzucona przez bank (karta testowa). Spróbuj inną kartą lub metodą.');
+        const res = await api('POST', `/rentals/${r.id}/pay`, { method: d.method, card_last4: last4 });
+        toast(`Płatność przyjęta: ${money(res.amount)} (nr ${res.reference}).`);
+        rentals();
+      } finally {
+        btn.disabled = false; btn.textContent = label;
+      }
+    },
+  });
+}
+
 // ---------- views ----------
 
 const view = $('#view');
-const views = { home, dashboard, cars, customers, rentals, promos, users, help, favorites, car: carDetail };
+const views = { home, dashboard, cars, customers, rentals, promos, users, help, updates, fleetcal, favorites, car: carDetail, receipt };
 let me = null;
 let defaultPw = false;
 let pending = null;
 let current = 'home';
 let backTo = 'home';
 let detailId = null;
+let receiptId = null;
 let favIds = new Set();
 const role = () => (me ? me.role : 'guest');
 
@@ -220,6 +348,69 @@ async function dashboard() {
     <div class="card pad"><h3>Najbliższe zwroty</h3>
       ${upcoming.length ? `<ul class="list">${upcoming.map(rowHtml).join('')}</ul>` : '<p class="empty">Brak aktywnych wypożyczeń.</p>'}
       ${recent.length ? `<h3 style="margin-top:18px">Ostatnio zakończone</h3><ul class="list">${recent.map(rowHtml).join('')}</ul>` : ''}
+    </div>
+  </div>
+  ${dashCharts(carList, rentList, today)}`;
+}
+
+// wykresy na dashboardzie: obłożenie floty (30 dni) i przychód miesięczny (6 miesięcy), czyste SVG
+function dashCharts(carList, rentList, today) {
+  const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const addDays = (str, n) => { const d = new Date(str + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
+  const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
+  const live = rentList.filter(r => r.status !== 'cancelled');
+
+  // --- obłożenie: ile z ostatnich 30 dni każde auto było zajęte ---
+  const W = 30, winStart = addDays(today, -(W - 1)), winEnd = addDays(today, 1);
+  const busyDays = r => {
+    let end = r.status === 'returned' ? (r.return_date || r.end_date) : (r.end_date < today ? winEnd : r.end_date);
+    if (end <= r.start_date) end = addDays(r.start_date, 1);
+    const a = r.start_date > winStart ? r.start_date : winStart;
+    const b = end < winEnd ? end : winEnd;
+    return Math.max(0, dayDiff(a, b));
+  };
+  const util = carList.map(c => {
+    const days = Math.min(W, live.filter(r => Number(r.car_id) === Number(c.id)).reduce((n, r) => n + busyDays(r), 0));
+    return { name: `${c.brand} ${c.model}`, days, pct: Math.round(days / W * 100) };
+  }).sort((a, b) => b.pct - a.pct);
+  const fleetPct = util.length ? Math.round(util.reduce((n, u) => n + u.days, 0) / (util.length * W) * 100) : 0;
+
+  // --- przychód: zakończone w miesiącu zwrotu, aktywne w miesiącu rozpoczęcia ---
+  const now = new Date(today + 'T00:00:00');
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (5 - i), 1);
+    return { key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`, label: d.toLocaleDateString('pl-PL', { month: 'short' }).replace('.', ''), done: 0, open: 0 };
+  });
+  live.forEach(r => {
+    const key = (r.status === 'returned' ? (r.return_date || r.end_date) : r.start_date).slice(0, 7);
+    const m = months.find(x => x.key === key);
+    if (m) m[r.status === 'returned' ? 'done' : 'open'] += Number(r.total_cost) || 0;
+  });
+  const max = Math.max(1, ...months.map(m => m.done + m.open));
+  const VW = 520, VH = 230, top = 28, base = 195, bw = 46, gap = (VW - 20 - bw * 6) / 5;
+  const k = n => Math.round(n).toLocaleString('pl-PL');
+  const bars = months.map((m, i) => {
+    const x = 10 + i * (bw + gap), hd = m.done / max * (base - top), ho = m.open / max * (base - top);
+    return `<g class="rc-bar" style="--i:${i}">
+      <title>${esc(m.label)}: zakończone ${k(m.done)} zł, w toku ${k(m.open)} zł</title>
+      <rect x="${x}" y="${base - hd}" width="${bw}" height="${Math.max(hd, 0)}" rx="6" class="rc-done"/>
+      <rect x="${x}" y="${base - hd - ho}" width="${bw}" height="${Math.max(ho, 0)}" rx="6" class="rc-open"/>
+      <text x="${x + bw / 2}" y="${base - hd - ho - 7}" class="rc-v" text-anchor="middle">${m.done + m.open ? k(m.done + m.open) : ''}</text>
+      <text x="${x + bw / 2}" y="${base + 20}" class="rc-l" text-anchor="middle">${esc(m.label)}</text></g>`;
+  }).join('');
+  const total6 = months.reduce((n, m) => n + m.done + m.open, 0);
+
+  return `<div class="grid2" style="margin-top:16px">
+    <div class="card pad"><h3>Obłożenie floty — ostatnie 30 dni</h3>
+      <div class="util-top"><b>${fleetPct}%</b><span>średnie obłożenie całej floty</span></div>
+      ${util.length ? `<ul class="util">${util.map((u, i) => `<li title="${u.days} z ${W} dni"><span class="un">${esc(u.name)}</span>
+        <span class="ub"><i style="--w:${u.pct}%;--i:${i}"></i></span><b>${u.pct}%</b></li>`).join('')}</ul>` : '<p class="empty">Brak aut.</p>'}
+    </div>
+    <div class="card pad"><h3>Przychód miesięczny</h3>
+      <div class="util-top"><b>${k(total6)} zł</b><span>łącznie w ostatnich 6 miesiącach</span></div>
+      <svg class="rc" viewBox="0 0 ${VW} ${VH}" role="img" aria-label="Przychód w ostatnich 6 miesiącach">
+        <line x1="0" x2="${VW}" y1="${base}" y2="${base}" class="rc-axis"/>${bars}</svg>
+      <div class="cal-legend" style="margin-top:6px"><span><i class="lg rcd"></i>Zakończone</span><span><i class="lg rco"></i>W toku / zarezerwowane</span></div>
     </div>
   </div>`;
 }
@@ -360,6 +551,9 @@ function carCard(c, ctx) {
     <div class="car-img ${c.photo ? 'has-photo' : ''}"><a href="#" class="car-imglink" data-open="${c.id}" aria-label="Szczegóły: ${esc(c.brand)} ${esc(c.model)}">${carPhoto(c, seed)}</a>${heartBtn(c.id)}</div>
     <div class="car-body"><h3><a href="#" class="car-title" data-open="${c.id}">${esc(c.brand)} ${esc(c.model)}</a></h3>
       <div class="specs"><span>Rok ${c.year}</span><span>${esc(c.plate)}</span></div>
+      ${Number(c.rating_count) > 0
+        ? `<div class="rating">${starsHtml(c.rating_avg)} <b>${avgFmt(c.rating_avg)}</b> <small>(${Number(c.rating_count)})</small></div>`
+        : '<div class="rating none">Brak opinii</div>'}
       ${note}
       <div class="car-foot">${price}${avail ? `<button class="cta" data-rent="${c.id}">Wynajmij</button>` : `<button class="ghost" data-open="${c.id}">Szczegóły</button>`}</div></div></article>`;
 }
@@ -567,7 +761,7 @@ function calendarHtml(booked, sel) {
 }
 
 async function carDetail() {
-  const [c, booked] = await Promise.all([api('GET', `/cars/${detailId}`), api('GET', `/cars/${detailId}/bookings`)]);
+  const [c, booked, rv] = await Promise.all([api('GET', `/cars/${detailId}`), api('GET', `/cars/${detailId}/bookings`), api('GET', `/cars/${detailId}/reviews`)]);
   const rate = Number(c.daily_rate);
   const seed = [...c.plate].reduce((a, ch) => a + ch.charCodeAt(0), 0);
   const avail = c.status === 'available';
@@ -580,6 +774,7 @@ async function carDetail() {
       <div class="d-media ${c.photo ? 'has-photo' : ''}">${carPhoto(c, seed)}${heartBtn(c.id, true)}</div>
       <div class="d-info">
         <h1>${esc(c.brand)} ${esc(c.model)}</h1>
+        <div class="rating d-rating">${rv.count ? `${starsHtml(rv.avg)} <b>${avgFmt(rv.avg)}</b> <small>${rv.count} ${plural(rv.count, ['opinia', 'opinie', 'opinii'])}</small>` : '<span class="muted">Brak opinii</span>'}</div>
         <div class="specs d-specs"><span>Rok ${c.year}</span><span>${esc(c.plate)}</span>
           <span class="badge ${avail ? 'ok' : 'warn'}">${avail ? 'Dostępny' : 'W serwisie'}</span></div>
         <p class="d-desc">${c.description ? esc(c.description) : '<span class="muted">Brak opisu tego auta.</span>'}</p>
@@ -594,7 +789,19 @@ async function carDetail() {
         </div>
       </div>
     </div>
-    <div class="card pad cal-card"><h3>Kalendarz zajętości</h3><div id="cal"></div></div>`;
+    <div class="card pad cal-card"><h3>Kalendarz zajętości</h3><div id="cal"></div></div>
+    <div class="card pad rv-card"><h3>Opinie klientów</h3>
+      ${rv.count ? `<div class="rv-sum"><span class="rv-avg">${avgFmt(rv.avg)}</span><div>${starsHtml(rv.avg)}<br><small class="muted">${rv.count} ${plural(rv.count, ['opinia', 'opinie', 'opinii'])}</small></div></div>
+        <ul class="rv-list">${rv.items.map(v => `<li><div class="rv-top">${starsHtml(v.rating)} <b>${esc(v.author)}</b> <small class="muted">${plDate(v.created_at)}</small>
+          ${role() === 'admin' ? `<button class="link danger" data-rvdel="${v.id}">Usuń</button>` : ''}</div>
+          ${v.comment ? `<p>${esc(v.comment)}</p>` : ''}</li>`).join('')}</ul>`
+        : '<p class="muted" style="margin:0">Nikt jeszcze nie ocenił tego auta. Opinię można dodać po zakończonym wypożyczeniu (zakładka „Moje wypożyczenia”).</p>'}
+    </div>`;
+  view.querySelectorAll('[data-rvdel]').forEach(b => b.onclick = async () => {
+    if (!confirm('Usunąć tę opinię?')) return;
+    try { await api('DELETE', `/reviews/${b.dataset.rvdel}`); toast('Opinia została usunięta.'); show('car'); }
+    catch (e) { toast(e.message, true); }
+  });
 
   $('#back').onclick = () => show(['home', 'favorites', 'cars'].includes(backTo) ? backTo : 'home');
 
@@ -708,7 +915,8 @@ function renderAcct() {
   box.innerHTML = `<button class="chip" id="acctBtn"><span class="avatar">${esc(ini)}</span><span class="nm">${esc(me.name)}</span> ▾</button>
     <div class="menu" id="acctMenu" hidden>
       <div class="who"><b>${esc(me.name)}</b><small>${me.role === 'admin' ? 'Administrator' : 'Klient'}</small></div>
-      <button id="pwBtn">Zmień hasło</button><button id="logoutBtn">Wyloguj się</button></div>`;
+      <button id="profBtn">Mój profil</button><button id="pwBtn">Zmień hasło</button><button id="logoutBtn">Wyloguj się</button></div>`;
+  $('#profBtn').onclick = () => { $('#acctMenu').hidden = true; openProfile(); };
   $('#acctBtn').onclick = ev => { ev.stopPropagation(); $('#acctMenu').hidden = !$('#acctMenu').hidden; };
   $('#pwBtn').onclick = () => { $('#acctMenu').hidden = true; changePassword(); };
   $('#logoutBtn').onclick = async () => {
@@ -723,7 +931,7 @@ document.addEventListener('click', () => { const m = $('#acctMenu'); if (m) m.hi
 function enter(r) {
   me = r.user;
   defaultPw = !!r.default_password;
-  $('#auth').hidden = true;
+  if ($('#resetForm').hidden) $('#auth').hidden = true;
   applyRole();
   loadFavs().then(() => {
     if (pending) {
@@ -733,6 +941,23 @@ function enter(r) {
       return;
     }
     show(me.role === 'admin' ? 'dashboard' : 'home');
+  });
+}
+
+async function openProfile() {
+  let p;
+  try { p = await api('GET', '/auth/profile'); } catch (e) { return toast(e.message, true); }
+  const fields = [{ name: 'email', label: 'E-mail (służy też do logowania)', type: 'email' }];
+  if (p.has_customer) fields.push({ name: 'phone', label: 'Telefon', type: 'tel' }, { name: 'license_number', label: 'Numer prawa jazdy' });
+  fields.push({ name: 'current_password', label: 'Aktualne hasło (potrzebne tylko przy zmianie e-maila)', type: 'password' });
+  openForm({
+    title: 'Mój profil', submitLabel: 'Zapisz zmiany', fields, values: p,
+    onSubmit: async d => {
+      const r = await api('PUT', '/auth/profile', d);
+      me = r.user;
+      renderAcct();
+      toast('Profil został zaktualizowany.');
+    },
   });
 }
 
@@ -759,6 +984,9 @@ function setupAuth() {
     document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
     $('#loginForm').hidden = b.dataset.tab !== 'login';
     $('#regForm').hidden = b.dataset.tab !== 'register';
+    $('#forgotForm').hidden = true;
+    $('#resetForm').hidden = true;
+    $('.auth .tabs').hidden = false;
   });
   [$('#loginForm'), $('#regForm')].forEach(form => form.addEventListener('submit', async ev => {
     ev.preventDefault();
@@ -774,6 +1002,60 @@ function setupAuth() {
       if (!Object.keys(e.details || {}).length) { errBox.textContent = e.message; errBox.hidden = false; }
     }
   }));
+  // --- reset hasła przez e-mail ---
+  const showAuthForm = name => {
+    ['loginForm', 'regForm', 'forgotForm', 'resetForm'].forEach(id => ($('#' + id).hidden = id !== name));
+    $('.auth .tabs').hidden = name === 'forgotForm' || name === 'resetForm';
+  };
+  const clearErrs = form => {
+    form.querySelectorAll('.form-error,.form-ok').forEach(e => (e.hidden = true));
+    form.querySelectorAll('.field-error').forEach(e => (e.textContent = ''));
+  };
+  const showErr = (form, e) => {
+    Object.entries(e.details || {}).forEach(([k, m]) => { const el = form.querySelector(`[data-err="${k}"]`); if (el) el.textContent = m; });
+    if (!Object.keys(e.details || {}).length) { const box = form.querySelector('.form-error'); box.textContent = e.message; box.hidden = false; }
+  };
+  $('#forgotLink').onclick = () => {
+    clearErrs($('#forgotForm'));
+    $('#forgotForm').elements.email.value = $('#loginForm').elements.email.value;
+    showAuthForm('forgotForm');
+  };
+  document.querySelectorAll('[data-back="login"]').forEach(b => b.onclick = () => openAuth('login'));
+
+  $('#forgotForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const form = ev.target;
+    clearErrs(form);
+    try {
+      const r = await api('POST', '/auth/forgot', { email: form.elements.email.value });
+      const ok = form.querySelector('.form-ok');
+      ok.textContent = r.message;
+      ok.hidden = false;
+    } catch (e) { showErr(form, e); }
+  });
+
+  let resetToken = null;
+  $('#resetForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const form = ev.target;
+    clearErrs(form);
+    try {
+      await api('POST', '/auth/reset', { token: resetToken, password: form.elements.password.value, password2: form.elements.password2.value });
+      form.reset();
+      resetToken = null;
+      openAuth('login');
+      toast('Hasło zostało zmienione. Zaloguj się nowym hasłem.');
+    } catch (e) { showErr(form, e); }
+  });
+
+  // link z maila: index.html#reset=TOKEN (token jest we fragmencie, więc nie trafia do logów serwera)
+  const m = location.hash.match(/^#reset=([0-9a-f]{64})$/);
+  if (m) {
+    resetToken = m[1];
+    history.replaceState(null, '', location.pathname + location.search);
+    $('#auth').hidden = false;
+    showAuthForm('resetForm');
+  }
   $('#authClose').onclick = closeAuth;
   $('#auth').addEventListener('mousedown', e => { if (e.target.id === 'auth') closeAuth(); });
 }
@@ -809,6 +1091,8 @@ async function help() {
         <li>Auta lub klienta z historią wypożyczeń nie da się usunąć.</li>
         <li>Kod z zakładki <b>Promocje</b> wpisz przy tworzeniu wypożyczenia, a rabat policzy się sam.</li>
         <li>Wyszukiwarka nad tabelami pomoże szybko znaleźć klienta lub auto.</li>
+        <li>Rezerwację, która jeszcze się nie zaczęła, anulujesz sam w zakładce <b>Moje wypożyczenia</b> — bez opłat.</li>
+        <li>Przy każdym wypożyczeniu pobierzesz <b>potwierdzenie</b> do wydruku lub PDF, a po zwrocie auta możesz je <b>ocenić</b> gwiazdkami.</li>
         <li>Kliknij serce na karcie auta, aby dodać je do ulubionych (zakładka <b>Ulubione</b>).</li>
       </ul></div>
   </div>`;
@@ -816,6 +1100,127 @@ async function help() {
     if (b.dataset.go === 'new') { await show('rentals'); newRental(); }
     else show(b.dataset.go);
   });
+}
+
+// --- aktualizacje (lista zmian) ---
+// Nowy wpis dodaj na POCZĄTKU tablicy. type: 'new' = nowość, 'imp' = ulepszenie, 'fix' = poprawka.
+const CHANGELOG = [
+  { date: '2026-12-07', title: 'Instalacja jako aplikacja', items: [
+    ['new', 'DriveDesk można zainstalować na telefonie, tablecie i komputerze — przycisk „Zainstaluj aplikację” w menu na górze (iPhone: Udostępnij → „Do ekranu początkowego”).'],
+    ['new', 'Aplikacja ma własną ikonę, otwiera się w osobnym oknie bez paska przeglądarki i uruchamia się nawet bez internetu (dane wymagają połączenia).'],
+  ] },
+  { date: '2026-12-07', title: 'Reset hasła przez e-mail i mocniejsza ochrona logowania', items: [
+    ['new', 'Link „Nie pamiętasz hasła?” w oknie logowania — wyślemy na Twój e-mail jednorazowy link do ustawienia nowego hasła (ważny 60 minut).'],
+    ['imp', 'Limit prób logowania działa teraz po stronie serwera: po 5 błędnych próbach z jednego adresu na dane konto logowanie jest chwilowo blokowane.'],
+    ['imp', 'Prośby o reset hasła są limitowane, a odpowiedź nie zdradza, czy dany e-mail ma konto.'],
+  ] },
+  { date: '2026-12-07', title: 'Płatności online i tryb ciemny', items: [
+    ['new', 'Płatność online za wypożyczenie (tryb testowy): karta, BLIK lub szybki przelew, z walidacją danych i numerem potwierdzenia.'],
+    ['new', 'Statusy płatności w tabeli wypożyczeń („Opłacone”, „Do zapłaty”, „Dopłata”) oraz wpłacona kwota na potwierdzeniu.'],
+    ['new', 'Administrator może przyjąć wpłatę także gotówką lub terminalem w wypożyczalni.'],
+    ['new', 'Anulowanie opłaconej rezerwacji automatycznie odnotowuje zwrot całej wpłaty.'],
+    ['new', 'Tryb ciemny — przełącznik w menu, wybór zapamiętuje się w przeglądarce.'],
+  ] },
+  { date: '2026-12-07', title: 'Wykresy na dashboardzie (administrator)', items: [
+    ['fix', 'Menu jest teraz w dwóch rzędach, więc wszystkie zakładki są widoczne i nic się nie ucina.'],
+    ['new', 'Obłożenie floty z ostatnich 30 dni — dla każdego auta i średnio dla całej floty.'],
+    ['new', 'Wykres przychodu miesięcznego z ostatnich 6 miesięcy, z podziałem na zakończone i będące w toku.'],
+  ] },
+  { date: '2026-12-07', title: 'Kalendarz floty (administrator)', items: [
+    ['new', 'Nowa zakładka „Kalendarz floty”: wszystkie auta w wierszach, dni w kolumnach, z zajętością, spóźnionymi zwrotami i autami w serwisie.'],
+  ] },
+  { date: '2026-12-07', title: 'Eksport danych dla administratora', items: [
+    ['new', 'Przycisk „Eksport CSV” w zakładkach Wypożyczenia i Klienci — plik otwiera się w Excelu z poprawnymi polskimi znakami.'],
+  ] },
+  { date: '2026-12-07', title: 'Zakładka „Aktualizacje”', items: [
+    ['new', 'Nowa zakładka z listą zmian na stronie — dostępna dla wszystkich, także bez logowania.'],
+  ] },
+  { date: '2026-12-03', title: 'Zdjęcia, ulubione, opinie i potwierdzenia', items: [
+    ['new', 'Zdjęcia i opisy aut oraz strona szczegółów auta z publicznym kalendarzem zajętości.'],
+    ['new', 'Filtry na stronie głównej: marka, cena za dobę, rok produkcji i sortowanie po cenie.'],
+    ['new', 'Ulubione auta — serduszko na karcie auta i osobna zakładka dla zalogowanych.'],
+    ['new', 'Opinie i oceny 1–5 gwiazdek po zakończonym wypożyczeniu, ze średnią na karcie auta.'],
+    ['new', 'Potwierdzenie wypożyczenia do wydruku lub zapisu jako PDF.'],
+    ['new', 'Anulowanie rezerwacji, która jeszcze się nie zaczęła — bez opłat.'],
+    ['new', 'Edycja profilu: telefon, numer prawa jazdy i e-mail.'],
+  ] },
+  { date: '2026-11-30', title: 'Konta, role i promocje', items: [
+    ['new', 'Logowanie i rejestracja oraz role: gość, klient i administrator.'],
+    ['new', 'Kody promocyjne z automatycznym rabatem przy wypożyczeniu.'],
+    ['new', 'Wyszukiwarka terminów na stronie głównej z ceną za cały okres.'],
+    ['new', 'Panel admina: konta, role i reset haseł.'],
+    ['new', 'Zakładka „Jak wynająć” z instrukcją krok po kroku.'],
+  ] },
+];
+
+async function updates() {
+  const LABEL = { new: 'Nowość', imp: 'Ulepszenie', fix: 'Poprawka' };
+  const CLS = { new: 'ok', imp: '', fix: 'warn' };
+  const fmt = d => new Date(d + 'T00:00:00').toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' });
+  view.innerHTML = `<h1>Aktualizacje</h1><p class="sub">Co zmieniło się na stronie — od najnowszych zmian.</p>
+  <div class="card pad"><ol class="changelog">${CHANGELOG.map(r => `<li>
+    <div class="cl-head"><h3>${esc(r.title)}</h3><time datetime="${r.date}">${fmt(r.date)}</time></div>
+    <ul>${r.items.map(([t, text]) => `<li><span class="badge ${CLS[t]}">${LABEL[t]}</span><span>${esc(text)}</span></li>`).join('')}</ul>
+  </li>`).join('')}</ol></div>`;
+}
+
+// --- kalendarz floty (admin) ---
+let calStart = null;
+async function fleetcal() {
+  const [carList, rentList] = await Promise.all([api('GET', '/cars'), api('GET', '/rentals')]);
+  const DAYS = 21;
+  const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const addDays = (str, n) => { const d = new Date(str + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
+  const today = todayStr();
+  const WD = ['nd', 'pn', 'wt', 'śr', 'cz', 'pt', 'sb'];
+  if (!calStart) calStart = addDays(today, -2);
+
+  // do kiedy auto jest zajęte (koniec wyłączny): zwrócone — do daty zwrotu, spóźnione — do dziś włącznie
+  const occ = r => {
+    const st = r.status === 'returned' ? 'ret' : r.end_date < today ? 'od' : 'act';
+    let end = r.status === 'returned' ? (r.return_date || r.end_date) : r.end_date;
+    if (st === 'od') end = addDays(today, 1);
+    if (end <= r.start_date) end = addDays(r.start_date, 1);
+    return { r, st, end };
+  };
+  const rents = rentList.filter(r => r.status !== 'cancelled').map(occ);
+
+  const draw = () => {
+    const days = Array.from({ length: DAYS }, (_, i) => addDays(calStart, i));
+    const head = days.map(d => {
+      const dt = new Date(d + 'T00:00:00'), wd = dt.getDay();
+      return `<th class="fc-h${wd === 0 || wd === 6 ? ' we' : ''}${d === today ? ' today' : ''}"><small>${WD[wd]}</small><b>${dt.getDate()}</b></th>`;
+    }).join('');
+    const rows = carList.map(c => {
+      const mine = rents.filter(o => Number(o.r.car_id) === Number(c.id));
+      const cover = d => mine.find(o => o.r.start_date <= d && d < o.end);
+      let cells = '';
+      for (let i = 0; i < DAYS;) {
+        const o = cover(days[i]);
+        if (!o) {
+          const wd = new Date(days[i] + 'T00:00:00').getDay();
+          cells += `<td class="fc-d${wd === 0 || wd === 6 ? ' we' : ''}${days[i] === today ? ' today' : ''}"></td>`;
+          i++;
+          continue;
+        }
+        let n = 1;
+        while (i + n < DAYS && cover(days[i + n]) === o) n++;
+        const tip = `${o.r.customer_name} · ${plDate(o.r.start_date)} – ${plDate(o.r.end_date)}${o.st === 'od' ? ' (po terminie)' : ''}`;
+        cells += `<td class="fc-b ${o.st}" colspan="${n}" title="${esc(tip)}"><span>${esc(o.r.customer_name)}</span></td>`;
+        i += n;
+      }
+      return `<tr class="${c.status === 'maintenance' ? 'fc-maint' : ''}"><th class="fc-car">${esc(c.brand)} ${esc(c.model)}<small>${esc(c.plate)}${c.status === 'maintenance' ? ' · serwis' : ''}</small></th>${cells}</tr>`;
+    }).join('');
+    const from = plDate(days[0]), to = plDate(days[DAYS - 1]);
+    view.innerHTML = `<div class="bar"><div><h1>Kalendarz floty</h1><p class="sub" style="margin:2px 0 0">Zajętość aut dzień po dniu: ${from} – ${to}</p></div>
+      <div class="bar-actions"><button class="ghost" id="fcPrev" aria-label="Wcześniej">‹ Tydzień</button><button class="ghost" id="fcToday">Dziś</button><button class="ghost" id="fcNext" aria-label="Później">Tydzień ›</button></div></div>
+    <div class="card scroll">${carList.length ? `<table class="fcal"><thead><tr><th class="fc-car">Auto</th>${head}</tr></thead><tbody>${rows}</tbody></table>` : '<div class="empty">Brak aut we flocie.</div>'}</div>
+    <div class="cal-legend"><span><i class="lg act"></i>Aktywne</span><span><i class="lg od"></i>Po terminie</span><span><i class="lg ret"></i>Zakończone</span><span>Dzień zwrotu jest już wolny dla następnego klienta.</span></div>`;
+    $('#fcPrev').onclick = () => { calStart = addDays(calStart, -7); draw(); };
+    $('#fcNext').onclick = () => { calStart = addDays(calStart, 7); draw(); };
+    $('#fcToday').onclick = () => { calStart = addDays(today, -2); draw(); };
+  };
+  draw();
 }
 
 // --- cars ---
@@ -912,7 +1317,7 @@ let customersCache = [];
 
 async function customers() {
   customersCache = await api('GET', '/customers');
-  view.innerHTML = `<div class="bar"><h1>Klienci</h1><button class="primary" id="add">+ Dodaj klienta</button></div>
+  view.innerHTML = `<div class="bar"><h1>Klienci</h1><div class="bar-actions"><button class="ghost" id="csv">Eksport CSV</button><button class="primary" id="add">+ Dodaj klienta</button></div></div>
   <div class="card scroll">${customersCache.length ? `<table>
     <tr><th>Imię i nazwisko</th><th>E-mail</th><th>Telefon</th><th>Prawo jazdy</th><th></th></tr>
     ${customersCache.map(c => `<tr>
@@ -921,6 +1326,9 @@ async function customers() {
     </tr>`).join('')}</table>` : '<div class="empty">Brak klientów.</div>'}</div>`;
 
   addFilter();
+  $('#csv').onclick = () => downloadCsv(`klienci-${todayStr()}.csv`,
+    ['Imię', 'Nazwisko', 'E-mail', 'Telefon', 'Prawo jazdy'],
+    customersCache.map(c => [c.first_name, c.last_name, c.email, c.phone, c.license_number]));
   $('#add').onclick = () => openForm({
     title: 'Nowy klient', fields: customerFields,
     onSubmit: async d => { await api('POST', '/customers', d); toast('Dodano klienta.'); customers(); },
@@ -943,20 +1351,60 @@ async function customers() {
 async function rentals() {
   const list = await api('GET', '/rentals');
   const today = todayStr();
-  view.innerHTML = `<div class="bar"><h1>${role() === 'admin' ? 'Wypożyczenia' : 'Moje wypożyczenia'}</h1><button class="primary" id="add">+ Nowe wypożyczenie</button></div>
+  const admin = role() === 'admin';
+  const stat = r => r.status === 'cancelled' ? 'cancelled' : r.status === 'returned' ? 'returned' : r.end_date < today ? 'overdue' : 'active';
+  const BADGE = { cancelled: ['', 'Anulowane'], returned: ['', 'Zakończone'], overdue: ['bad', 'Po terminie'], active: ['ok', 'Aktywne'] };
+  const payInfo = r => {
+    const paid = Number(r.paid_amount) || 0;
+    const due = Math.round((Number(r.total_cost) - paid) * 100) / 100;
+    return { paid, due, show: r.status === 'active' || (r.status === 'returned' && paid > 0) };
+  };
+  const payBadge = r => {
+    const p = payInfo(r);
+    if (!p.show) return '';
+    const b = p.due <= 0.004 ? '<span class="badge ok">Opłacone</span>'
+      : p.paid > 0 ? `<span class="badge warn">Dopłata ${money(p.due)}</span>` : '<span class="badge warn">Do zapłaty</span>';
+    return `<div class="pay-line">${b}</div>`;
+  };
+  const actions = r => {
+    const a = [];
+    if (r.status === 'active' && admin) a.push(`<button class="link" data-ret="${r.id}">Zwrot auta</button>`);
+    if (r.status === 'active' && r.start_date > today) a.push(`<button class="link danger" data-cancel="${r.id}">Anuluj rezerwację</button>`);
+    a.push(`<button class="link" data-receipt="${r.id}">Potwierdzenie</button>`);
+    const pi = payInfo(r);
+    if (pi.show && pi.due > 0.004) a.push(`<button class="link pay" data-pay="${r.id}">${admin ? 'Przyjmij płatność' : '💳 Zapłać online'}</button>`);
+    if (r.status === 'returned') {
+      if (r.review_id) {
+        a.push(`<span class="rv-mine" title="${esc(r.review_comment || '')}">${starsHtml(r.review_rating)}</span>`);
+        if (!admin) a.push(`<button class="link" data-review="${r.id}">Edytuj opinię</button><button class="link danger" data-revdel="${r.review_id}">Usuń opinię</button>`);
+      } else if (!admin) a.push(`<button class="link" data-review="${r.id}">⭐ Oceń</button>`);
+    }
+    return a.join('');
+  };
+  view.innerHTML = `<div class="bar"><h1>${admin ? 'Wypożyczenia' : 'Moje wypożyczenia'}</h1><div class="bar-actions">${admin ? '<button class="ghost" id="csv">Eksport CSV</button>' : ''}<button class="primary" id="add">+ Nowe wypożyczenie</button></div></div>
   <div class="card scroll">${list.length ? `<table>
-    <tr><th>Auto</th><th>Klient</th><th>Od</th><th>Do</th><th>Zwrot</th><th>Koszt</th><th>Status</th><th></th></tr>
+    <tr><th>Nr</th><th>Auto</th><th>Klient</th><th>Od</th><th>Do</th><th>Zwrot</th><th>Koszt</th><th>Status</th><th></th></tr>
     ${list.map(r => {
-      const overdue = r.status === 'active' && r.end_date < today;
-      return `<tr data-status="${r.status === 'returned' ? 'returned' : overdue ? 'overdue' : 'active'}">
+      const [cls, label] = BADGE[stat(r)];
+      return `<tr data-status="${stat(r)}">
+        <td><small>WYP-${String(r.id).padStart(6, '0')}</small></td>
         <td>${esc(r.brand)} ${esc(r.model)} <small>(${esc(r.plate)})</small></td><td>${esc(r.customer_name)}</td>
-        <td>${r.start_date}</td><td>${r.end_date}</td><td>${r.return_date || '—'}</td><td>${money(r.total_cost)}${Number(r.discount) > 0 ? `<br><small class="promo-tag">${esc(r.promo_code)} −${money(r.discount)}</small>` : ''}</td>
-        <td><span class="badge ${r.status === 'returned' ? '' : overdue ? 'bad' : 'ok'}">${r.status === 'returned' ? 'Zakończone' : overdue ? 'Po terminie' : 'Aktywne'}</span></td>
-        <td>${r.status === 'active' && role() === 'admin' ? `<button class="link" data-ret="${r.id}">Zwrot auta</button>` : ''}</td>
+        <td>${r.start_date}</td><td>${r.end_date}</td><td>${r.return_date || '—'}</td>
+        <td>${r.status === 'cancelled' ? `<s>${money(r.total_cost)}</s>` : money(r.total_cost)}${Number(r.discount) > 0 && r.status !== 'cancelled' ? `<br><small class="promo-tag">${esc(r.promo_code)} −${money(r.discount)}</small>` : ''}</td>
+        <td><span class="badge ${cls}">${label}</span>${payBadge(r)}</td>
+        <td class="acts">${actions(r)}</td>
       </tr>`;
     }).join('')}</table>` : '<div class="empty">Brak wypożyczeń.</div>'}</div>`;
 
-  addFilter([['', 'Wszystkie statusy'], ['active', 'Aktywne'], ['overdue', 'Po terminie'], ['returned', 'Zakończone']]);
+  addFilter([['', 'Wszystkie statusy'], ['active', 'Aktywne'], ['overdue', 'Po terminie'], ['returned', 'Zakończone'], ['cancelled', 'Anulowane']]);
+  if (admin) $('#csv').onclick = () => downloadCsv(`wypozyczenia-${todayStr()}.csv`,
+    ['Nr', 'Auto', 'Rejestracja', 'Klient', 'Od', 'Do', 'Zwrot', 'Stawka za dobę', 'Rabat', 'Kod promocyjny', 'Koszt', 'Status'],
+    list.map(r => [`WYP-${String(r.id).padStart(6, '0')}`, `${r.brand} ${r.model}`, r.plate, r.customer_name, r.start_date, r.end_date,
+      r.return_date || '', r.daily_rate, r.discount || 0, r.promo_code || '', r.total_cost, BADGE[stat(r)][1]]));
+  view.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => {
+    const r = list.find(x => x.id == b.dataset.pay);
+    payRental(r, payInfo(r).due, admin);
+  });
   $('#add').onclick = newRental;
   view.querySelectorAll('[data-ret]').forEach(b => b.onclick = () => {
     openForm({
@@ -970,6 +1418,98 @@ async function rentals() {
       },
     });
   });
+  view.querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
+    const r = list.find(x => x.id == b.dataset.cancel);
+    if (!confirm(`Anulować rezerwację: ${r.brand} ${r.model}, ${plDate(r.start_date)} → ${plDate(r.end_date)}?\nNie naliczamy żadnych opłat, a termin wróci do puli.`)) return;
+    try {
+      const res = await api('PUT', `/rentals/${r.id}/cancel`);
+      toast(res.refunded > 0 ? `Rezerwacja anulowana. Zwrot wpłaty: ${money(res.refunded)}.` : 'Rezerwacja została anulowana.');
+      rentals();
+    }
+    catch (e) { toast(e.message, true); rentals(); }
+  });
+  view.querySelectorAll('[data-receipt]').forEach(b => b.onclick = () => openReceipt(Number(b.dataset.receipt)));
+  view.querySelectorAll('[data-review]').forEach(b => b.onclick = () => reviewDialog(list.find(x => x.id == b.dataset.review)));
+  view.querySelectorAll('[data-revdel]').forEach(b => b.onclick = async () => {
+    if (!confirm('Usunąć swoją opinię?')) return;
+    try { await api('DELETE', `/reviews/${b.dataset.revdel}`); toast('Opinia została usunięta.'); rentals(); }
+    catch (e) { toast(e.message, true); }
+  });
+}
+
+function reviewDialog(r) {
+  openForm({
+    title: r.review_id ? 'Edytuj opinię' : 'Oceń wypożyczenie', submitLabel: 'Zapisz opinię',
+    hint: `${esc(r.brand)} ${esc(r.model)} · ${plDate(r.start_date)} → ${plDate(r.end_date)}`,
+    fields: [
+      { name: 'rating', label: 'Twoja ocena', type: 'stars' },
+      { name: 'comment', label: 'Komentarz (opcjonalnie)', type: 'textarea' },
+    ],
+    values: { rating: r.review_rating, comment: r.review_comment },
+    onSubmit: async d => {
+      if (!d.rating) throw fieldErr('rating', 'Wybierz ocenę od 1 do 5 gwiazdek.');
+      const body = { rating: Number(d.rating), comment: d.comment };
+      if (r.review_id) await api('PUT', `/reviews/${r.review_id}`, body);
+      else await api('POST', '/reviews', { ...body, rental_id: r.id });
+      toast('Dziękujemy za opinię!');
+      rentals();
+    },
+  });
+}
+
+// --- potwierdzenie wypożyczenia (wydruk / PDF) ---
+function openReceipt(id) {
+  if (current !== 'receipt') backTo = current;
+  receiptId = id;
+  show('receipt');
+  window.scrollTo({ top: 0 });
+}
+
+async function receipt() {
+  const r = await api('GET', `/rentals/${receiptId}/receipt`);
+  const title = r.status === 'cancelled' ? 'Potwierdzenie anulowania rezerwacji'
+    : r.status === 'returned' ? 'Potwierdzenie zakończenia wypożyczenia' : 'Potwierdzenie wypożyczenia';
+  const statusLabel = { active: 'Aktywne', returned: 'Zakończone', cancelled: 'Anulowane' }[r.status];
+  const cancelled = r.status === 'cancelled';
+  view.innerHTML = `<div class="bar no-print"><button class="ghost" id="back" type="button">← Wróć</button>
+      <button class="primary" id="print" type="button">🖨 Drukuj / zapisz jako PDF</button></div>
+    <article class="receipt">
+      <header class="rc-head">
+        <div class="rc-logo"><img src="assets/logo.svg" alt="" width="40" height="40"><b>Drive<span>Desk</span></b></div>
+        <div class="rc-title"><h1>${title}</h1><div class="rc-no">Nr ${esc(r.number)}</div></div>
+      </header>
+      <div class="rc-grid">
+        <section><h4>Klient</h4><p><b>${esc(r.customer_name)}</b></p></section>
+        <section><h4>Samochód</h4><p><b>${esc(r.car.brand)} ${esc(r.car.model)}</b><br>Nr rej.: ${esc(r.car.plate)} · rok ${r.car.year}</p></section>
+        <section><h4>Status</h4><p><b class="rc-st ${esc(r.status)}">${statusLabel}</b><br><small>Wystawiono: ${plDate(r.issued_at)}</small></p></section>
+      </div>
+      <h4 class="rc-h">Terminy</h4>
+      <table class="rc-tbl">
+        <tr><td>Odbiór</td><td>${plDate(r.start_date)}</td></tr>
+        <tr><td>Zwrot (planowany)</td><td>${plDate(r.end_date)}</td></tr>
+        ${r.return_date ? `<tr><td>Zwrot (faktyczny)</td><td>${plDate(r.return_date)}</td></tr>` : ''}
+        ${cancelled && r.cancelled_at ? `<tr><td>Anulowano</td><td>${plDate(r.cancelled_at)}</td></tr>` : ''}
+      </table>
+      <h4 class="rc-h">Rozliczenie</h4>
+      <table class="rc-tbl">
+        <tr><td>Liczba dni</td><td>${r.days}</td></tr>
+        <tr><td>Stawka dobowa</td><td>${money(r.daily_rate)}</td></tr>
+        <tr><td>Wartość wynajmu</td><td>${money(r.gross)}</td></tr>
+        ${Number(r.discount) > 0 ? `<tr class="rc-disc"><td>Rabat — kod ${esc(r.promo_code)} (−${r.promo_percent}%)</td><td>−${money(r.discount)}</td></tr>` : ''}
+        <tr class="rc-total"><td>${cancelled ? 'Do zapłaty (rezerwacja anulowana)' : 'Razem do zapłaty'}</td><td>${money(r.payable)}</td></tr>
+        ${!cancelled && (r.status === 'active' || Number(r.paid_amount) > 0) ? `<tr><td>Wpłacono</td><td>${money(r.paid_amount)}</td></tr>
+        <tr><td>Pozostało do zapłaty</td><td>${money(Math.max(0, Math.round((Number(r.payable) - Number(r.paid_amount)) * 100) / 100))}</td></tr>` : ''}
+      </table>
+      <p class="rc-note">${cancelled ? 'Rezerwacja została anulowana bez opłat. Dokument ma charakter informacyjny.'
+        : 'Dokument ma charakter potwierdzenia wypożyczenia. Koszt = liczba dni × stawka dobowa, pomniejszony o ewentualny rabat; spóźniony zwrot dolicza dodatkowe dni.'}</p>
+    </article>`;
+  $('#back').onclick = () => show(['rentals', 'dashboard'].includes(backTo) ? backTo : 'rentals');
+  $('#print').onclick = () => {
+    const t = document.title;
+    document.title = `Potwierdzenie ${r.number}`; // domyślna nazwa pliku PDF
+    window.print();
+    document.title = t;
+  };
 }
 
 async function newRental(preCar, preFrom, preTo, preCode) {
@@ -1037,6 +1577,23 @@ async function newRental(preCar, preFrom, preTo, preCode) {
     },
   });
 }
+
+// --- instalacja jako aplikacja (PWA) ---
+(() => {
+  const ib = $('#installBtn');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let promptEv = null;
+  if (!standalone) {
+    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptEv = e; ib.hidden = false; });
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) ib.hidden = false; // iOS nie ma okienka instalacji — pokazujemy podpowiedź
+    ib.onclick = async () => {
+      if (promptEv) { promptEv.prompt(); await promptEv.userChoice.catch(() => {}); promptEv = null; ib.hidden = true; }
+      else toast('Na iPhonie/iPadzie: Udostępnij → „Do ekranu początkowego”.');
+    };
+  }
+  window.addEventListener('appinstalled', () => { ib.hidden = true; toast('Aplikacja zainstalowana.'); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
 
 setupAuth();
 $('#homeLink').onclick = e => { e.preventDefault(); show('home'); };

@@ -47,7 +47,11 @@ function db(): PDO
             return_date TEXT,
             daily_rate REAL NOT NULL,
             total_cost REAL NOT NULL,
-            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned'))
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned','cancelled')),
+            promo_code TEXT,
+            promo_percent INTEGER NOT NULL DEFAULT 0,
+            discount REAL NOT NULL DEFAULT 0,
+            cancelled_at TEXT
         );
     ");
 
@@ -117,6 +121,23 @@ function migrate(PDO $pdo): void
             ->execute(['admin@drivedesk.pl', password_hash('Admin123!', PASSWORD_DEFAULT)]);
     }
 
+    // reset hasła przez e-mail (w bazie jest tylko skrót tokenu) i limity prób
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS password_resets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at INTEGER NOT NULL,
+            used_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS throttle (
+            bucket TEXT NOT NULL,
+            at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_throttle ON throttle(bucket, at);
+    ");
+
     // zdjęcie i opis auta (starsze bazy ich nie mają)
     $carCols = array_column($pdo->query('PRAGMA table_info(cars)')->fetchAll(), 'name');
     foreach (['photo' => 'TEXT', 'description' => 'TEXT'] as $name => $def) {
@@ -141,11 +162,80 @@ function migrate(PDO $pdo): void
         'promo_code' => 'TEXT',
         'promo_percent' => 'INTEGER NOT NULL DEFAULT 0',
         'discount' => 'REAL NOT NULL DEFAULT 0',
+        'cancelled_at' => 'TEXT',
     ] as $name => $def) {
         if (!in_array($name, $cols, true)) {
             $pdo->exec("ALTER TABLE rentals ADD COLUMN $name $def");
         }
     }
+
+    // Starsza tabela rentals ma CHECK bez statusu 'cancelled'. SQLite nie zmienia ograniczeń,
+    // więc przebudowujemy tabelę (jednorazowo, z zachowaniem wszystkich danych).
+    $ddl = (string) $pdo->query("SELECT sql FROM sqlite_master WHERE type='table' AND name='rentals'")->fetchColumn();
+    if (!str_contains($ddl, "'cancelled'")) {
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        try {
+            $pdo->exec('BEGIN');
+            $pdo->exec("
+                CREATE TABLE rentals_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    car_id INTEGER NOT NULL REFERENCES cars(id),
+                    customer_id INTEGER NOT NULL REFERENCES customers(id),
+                    start_date TEXT NOT NULL,
+                    end_date TEXT NOT NULL,
+                    return_date TEXT,
+                    daily_rate REAL NOT NULL,
+                    total_cost REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','returned','cancelled')),
+                    promo_code TEXT,
+                    promo_percent INTEGER NOT NULL DEFAULT 0,
+                    discount REAL NOT NULL DEFAULT 0,
+                    cancelled_at TEXT
+                )
+            ");
+            $pdo->exec('INSERT INTO rentals_new (id, car_id, customer_id, start_date, end_date, return_date, daily_rate, total_cost, status, promo_code, promo_percent, discount, cancelled_at)
+                        SELECT id, car_id, customer_id, start_date, end_date, return_date, daily_rate, total_cost, status, promo_code, promo_percent, discount, cancelled_at FROM rentals');
+            $pdo->exec('DROP TABLE rentals');
+            $pdo->exec('ALTER TABLE rentals_new RENAME TO rentals');
+            $pdo->exec('COMMIT');
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        } finally {
+            $pdo->exec('PRAGMA foreign_keys = ON');
+        }
+    }
+
+    // opinie: jedna na zakończone wypożyczenie
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rental_id INTEGER NOT NULL UNIQUE REFERENCES rentals(id) ON DELETE CASCADE,
+            car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+            customer_id INTEGER NOT NULL REFERENCES customers(id),
+            rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+            comment TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_reviews_car ON reviews(car_id);
+    ");
+
+    // płatności (dodatnie kwoty) i zwroty środków (ujemne); suma = ile klient faktycznie wpłacił
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rental_id INTEGER NOT NULL REFERENCES rentals(id) ON DELETE CASCADE,
+            amount REAL NOT NULL,
+            method TEXT NOT NULL CHECK (method IN ('card','blik','transfer','cash','refund')),
+            reference TEXT NOT NULL,
+            card_last4 TEXT,
+            created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_payments_rental ON payments(rental_id);
+    ");
 }
 
 function seed_promos(PDO $pdo): void

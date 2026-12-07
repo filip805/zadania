@@ -26,6 +26,54 @@ Strona główna ma wyszukiwarkę terminów (odbiór, zwrot, kod promocyjny) i ka
 
 Po aktualizacji istniejącej bazy kolumny `photo`, `description` i tabela `favorites` dodają się automatycznie przy pierwszym wejściu. Katalog `uploads/cars/` musi być zapisywalny (w XAMPP na Windows zwykle jest).
 
+## Anulowanie, potwierdzenia, opinie, profil
+
+- **Anulowanie rezerwacji** — w zakładce *Moje wypożyczenia* klient widzi przycisk **Anuluj rezerwację** przy wypożyczeniach, które jeszcze się nie zaczęły (data odbioru później niż dziś). Anulowanie jest bezpłatne, status zmienia się na *Anulowane*, a termin wraca do puli. Administrator może anulować dowolną niezaczętą rezerwację.
+- **Potwierdzenie (wydruk / PDF)** — przycisk **Potwierdzenie** przy każdym wypożyczeniu otwiera dokument z numerem (`WYP-000123`), danymi auta, terminami, kosztem i rabatem. **Drukuj / zapisz jako PDF** otwiera okno drukowania przeglądarki — wybierz drukarkę albo „Zapisz jako PDF”. Menu, stopka i przyciski są przy wydruku ukryte.
+- **Opinie i oceny** — po zakończonym wypożyczeniu klient może dać 1–5 gwiazdek i komentarz (jedna opinia na wypożyczenie, można ją edytować i usunąć). Średnia ocen i liczba opinii są na karcie auta, a pełna lista na stronie szczegółów. Administrator może usuwać opinie na stronie auta.
+- **Edycja profilu** — menu konta → **Mój profil**: telefon, numer prawa jazdy i e-mail. E-mail jest też loginem, więc jego zmiana wymaga podania aktualnego hasła.
+
+Po aktualizacji istniejącej bazy tabela `rentals` zostanie jednorazowo przebudowana (dodanie statusu `cancelled`), z zachowaniem wszystkich danych. Na wszelki wypadek zrób kopię `data/database.db` przed pierwszym uruchomieniem nowej wersji.
+
+## Aktualizacje (lista zmian)
+
+Zakładka **Aktualizacje** jest dostępna dla każdego (także gościa) i pokazuje, co zmieniło się na stronie. Wpisy są w tablicy `CHANGELOG` na początku sekcji „aktualizacje” w `assets/drivedesk.js`. Nowy wpis dodaj na górze, np. `{ date: '2026-12-10', title: 'Tytuł', items: [['new', 'Opis'], ['imp', 'Opis'], ['fix', 'Opis']] }` (`new` = nowość, `imp` = ulepszenie, `fix` = poprawka).
+
+## Eksport CSV i kalendarz floty (administrator)
+
+- **Eksport CSV** — przyciski w zakładkach *Wypożyczenia* i *Klienci* pobierają plik CSV (średnik, UTF-8 z BOM, otwiera się w Excelu). Działa po stronie przeglądarki, bez zmian w API.
+- **Kalendarz floty** — zakładka pokazuje auta w wierszach i 21 dni w kolumnach: aktywne, spóźnione i zakończone wypożyczenia oraz auta w serwisie. Przyciski „Tydzień” przesuwają widok. Korzysta z istniejących endpointów `/cars` i `/rentals`.
+
+## Wykresy na dashboardzie
+
+Dashboard administratora pokazuje pod kafelkami **obłożenie floty z ostatnich 30 dni** (dla każdego auta i średnio) oraz **przychód miesięczny z 6 miesięcy** (zakończone w miesiącu zwrotu, aktywne w miesiącu rozpoczęcia). Wykresy są rysowane w SVG z danych `/cars` i `/rentals`, bez zewnętrznych bibliotek i bez zmian w API.
+
+## Płatności online (bramka testowa) i tryb ciemny
+
+- **Płatność** — w zakładce *Moje wypożyczenia* przy nieopłaconym wypożyczeniu jest przycisk **Zapłać online** (karta, BLIK, szybki przelew). To **bramka testowa**: nie pobiera prawdziwych pieniędzy, dane karty nie trafiają na serwer (zapisywane są tylko metoda, kwota, numer potwierdzenia `PAY-XXXXXXXX` i ostatnie 4 cyfry karty). Karta testowa `4242 4242 4242 4242` przechodzi, a `4000 0000 0000 0002` symuluje odrzucenie. Administrator może też zarejestrować wpłatę gotówką.
+- Statusy w tabeli: **Opłacone**, **Do zapłaty**, **Dopłata** (np. po spóźnionym zwrocie). Potwierdzenie pokazuje wpłaconą kwotę i saldo. Anulowanie opłaconej rezerwacji odnotowuje zwrot całej wpłaty.
+- Dane są w nowej tabeli `payments` (tworzy się automatycznie, dodatnie kwoty to wpłaty, ujemne to zwroty). Endpoint: `POST /rentals/{id}/pay` (`method`: `card`/`blik`/`transfer`, admin także `cash`).
+- **Prawdziwe płatności** wymagają konta u operatora (np. Stripe lub Przelewy24) i kluczy API. Wtedy miejsce na integrację to endpoint `pay` w `api/index.php`: zamiast od razu zapisywać wpłatę, tworzy sesję płatności u operatora i zapisuje płatność dopiero po potwierdzeniu (webhook).
+- **Tryb ciemny** — przycisk 🌙/☀️ w menu. Wybór zapamiętuje się w przeglądarce, a domyślnie używany jest motyw systemu. Wydruk potwierdzenia zawsze jest jasny.
+
+## Reset hasła przez e-mail i limity logowania
+
+- **Jak działa** — w oknie logowania jest link **„Nie pamiętasz hasła?”**. Po podaniu e-maila użytkownik dostaje wiadomość z jednorazowym linkiem (ważnym 60 minut) i ustawia nowe hasło. Aktywny jest zawsze tylko najnowszy link. W bazie zapisywany jest wyłącznie skrót tokenu, a odpowiedź serwera jest zawsze taka sama, niezależnie od tego, czy konto istnieje.
+- **Wysyłka maili** — ustawienia są w `api/mail_config.php`:
+  - `mode: 'log'` (domyślnie) — nic nie jest wysyłane, a treść maila (z linkiem) zapisuje się w `data/mail.log`. Najprostsze do testów w XAMPP: kliknij „Wyślij link”, otwórz plik i skopiuj link.
+  - `mode: 'mail'` — funkcja PHP `mail()` (wymaga skonfigurowanego sendmaila).
+  - `mode: 'smtp'` — własny serwer SMTP (host, port, `smtp_secure`: `tls`/`ssl`, login i hasło). Dla Gmaila użyj hasła aplikacji.
+- **Na serwerze produkcyjnym ustaw `base_url`** (np. `https://twojadomena.pl/drivedesk`). Bez niego linki są generowane tylko dla localhost i sieci lokalnej — to zabezpieczenie przed podmianą nagłówka `Host`.
+- **Limity** — logowanie: 5 błędnych prób na parę IP + e-mail i 20 na IP w 15 minut. Reset hasła: 3 prośby na e-mail i 10 na IP w godzinę. Liczniki są w tabeli `throttle` (czyszczona automatycznie), więc nie da się ich obejść usuwaniem ciasteczek.
+- Nowe endpointy: `POST /auth/forgot` (`email`), `POST /auth/reset` (`token`, `password`, `password2`). Nowe tabele `password_resets` i `throttle` tworzą się automatycznie.
+
+## Instalacja jako aplikacja (PWA)
+
+- W menu na górze pojawia się przycisk **„⬇ Zainstaluj aplikację”** (Chrome, Edge, Android, komputer). Na iPhonie/iPadzie: Safari → Udostępnij → **„Do ekranu początkowego”**. Po instalacji DriveDesk ma własną ikonę i otwiera się w osobnym oknie.
+- Pliki: `manifest.webmanifest` (nazwa, kolory, ikony), `sw.js` (service worker), `assets/icon-*.png` i `assets/apple-touch-icon.png` (ikony).
+- Bez internetu otworzy się sam interfejs, ale dane (auta, rezerwacje) wymagają połączenia — API nigdy nie jest zapisywane w pamięci podręcznej. Pliki interfejsu ładują się najpierw z sieci, więc po aktualizacji od razu widać nową wersję.
+- **Ważne:** przeglądarki pozwalają zainstalować aplikację tylko przez **HTTPS** albo na `localhost`. Pod adresem `http://192.168...` w sieci lokalnej instalacja nie będzie dostępna — na prawdziwym serwerze włącz HTTPS.
+
 ## Logowanie i role
 
 Po pierwszym uruchomieniu jest jedno konto administratora:
@@ -70,6 +118,13 @@ Panel admina pozwala nadawać i odbierać rolę administratora, resetować hasł
 | GET/POST | `/customers` | lista / dodanie klienta |
 | PUT/DELETE | `/customers/{id}` | edycja / usunięcie klienta |
 | GET/POST | `/rentals` | lista / utworzenie wypożyczenia |
-| PUT | `/rentals/{id}/return` | zwrot auta |
+| PUT | `/rentals/{id}/return` | zwrot auta (admin) |
+| POST | `/rentals/{id}/pay` | płatność za wypożyczenie (właściciel lub admin) |
+| PUT | `/rentals/{id}/cancel` | anulowanie niezaczętej rezerwacji (właściciel lub admin) |
+| GET | `/rentals/{id}/receipt` | dane potwierdzenia (właściciel lub admin) |
+| GET | `/cars/{id}/reviews` | opinie i średnia auta (publiczne) |
+| POST | `/reviews` | nowa opinia po zakończonym wypożyczeniu |
+| PUT/DELETE | `/reviews/{id}` | edycja / usunięcie własnej opinii (admin może usuwać każdą) |
+| GET/PUT | `/auth/profile` | dane profilu: e-mail, telefon, prawo jazdy |
 
 Koszt = liczba dni × stawka dobowa; spóźniony zwrot dolicza dodatkowe dni.

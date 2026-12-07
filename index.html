@@ -5,7 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DriveDesk — wynajem samochodów</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#07304d">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="DriveDesk">
   <link rel="stylesheet" href="assets/drivedesk.css">
+  <script>try{var t=localStorage.getItem("dd-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
 <body>
   <header class="topbar">
@@ -21,10 +28,14 @@
         <button data-view="cars" data-roles="admin">Flota</button>
         <button data-view="customers" data-roles="admin">Klienci</button>
         <button data-view="rentals" data-roles="user admin">Moje wypożyczenia</button>
+        <button data-view="fleetcal" data-roles="admin">Kalendarz floty</button>
         <button data-view="users" data-roles="admin">Panel admina</button>
         <button data-view="promos" data-roles="guest user admin">Promocje</button>
         <button data-view="help" data-roles="guest user admin">Jak wynająć</button>
+        <button data-view="updates" data-roles="guest user admin">Aktualizacje</button>
       </nav>
+      <button type="button" class="install-btn" id="installBtn" hidden title="Zainstaluj DriveDesk jako aplikację">⬇ Zainstaluj aplikację</button>
+      <button type="button" class="theme-btn" id="themeBtn" aria-label="Włącz tryb ciemny" title="Włącz tryb ciemny">🌙</button>
       <div class="acct" id="acct"></div>
     </div>
   </header>
@@ -52,6 +63,25 @@
         <label>Hasło<input name="password" type="password" autocomplete="current-password"><div class="field-error" data-err="password"></div></label>
         <p class="form-error" hidden></p>
         <button class="cta wide" type="submit">Zaloguj się</button>
+        <p class="auth-alt"><button type="button" class="link-btn" id="forgotLink">Nie pamiętasz hasła?</button></p>
+      </form>
+
+      <form id="forgotForm" hidden novalidate>
+        <p class="auth-note">Podaj e-mail użyty przy rejestracji — wyślemy na niego link do ustawienia nowego hasła.</p>
+        <label>E-mail<input name="email" type="email" autocomplete="username"><div class="field-error" data-err="email"></div></label>
+        <p class="form-error" hidden></p>
+        <p class="form-ok" hidden></p>
+        <button class="cta wide" type="submit">Wyślij link</button>
+        <p class="auth-alt"><button type="button" class="link-btn" data-back="login">← Wróć do logowania</button></p>
+      </form>
+
+      <form id="resetForm" hidden novalidate>
+        <p class="auth-note">Ustaw nowe hasło do swojego konta.</p>
+        <label>Nowe hasło (min. 8 znaków)<input name="password" type="password" autocomplete="new-password"><div class="field-error" data-err="password"></div></label>
+        <label>Powtórz hasło<input name="password2" type="password" autocomplete="new-password"><div class="field-error" data-err="password2"></div></label>
+        <p class="form-error" hidden></p>
+        <button class="cta wide" type="submit">Zapisz nowe hasło</button>
+        <p class="auth-alt"><button type="button" class="link-btn" data-back="login">← Wróć do logowania</button></p>
       </form>
 
       <form id="regForm" data-path="/auth/register" hidden novalidate>
