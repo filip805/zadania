@@ -601,6 +601,17 @@ try {
 
         // ===== cars =====
         case 'cars':
+            if ($method === 'GET' && $action === 'stats') {
+                $agg = $pdo->query('SELECT COUNT(*) AS n, ROUND(AVG(rating), 1) AS avg, COALESCE(SUM(rating >= 4), 0) AS good FROM reviews')->fetch();
+                $clients = (int) $pdo->query("SELECT COUNT(DISTINCT customer_id) FROM rentals WHERE status = 'returned'")->fetchColumn();
+                $top = $pdo->query("SELECT v.rating, v.comment, v.created_at, c.brand, c.model, cu.first_name || ' ' || substr(cu.last_name, 1, 1) || '.' AS author
+                    FROM reviews v JOIN cars c ON c.id = v.car_id JOIN customers cu ON cu.id = v.customer_id
+                    WHERE v.rating = 5 AND v.comment IS NOT NULL AND length(v.comment) > 45
+                    ORDER BY v.created_at DESC, v.id DESC LIMIT 6")->fetchAll();
+                $n = (int) $agg['n'];
+                respond(['clients' => $clients, 'reviews' => $n, 'avg' => $n ? (float) $agg['avg'] : null,
+                         'good_pct' => $n ? (int) round($agg['good'] / $n * 100) : 0, 'top' => $top]);
+            }
             if ($method === 'GET' && $action === 'availability') {
                 $from = valid_date($_GET['from'] ?? null);
                 $to = valid_date($_GET['to'] ?? null);

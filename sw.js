@@ -2,7 +2,7 @@
 // Dane (API) nigdy nie są zapisywane w pamięci podręcznej. Pliki interfejsu: najpierw sieć, w razie braku — kopia.
 // Po zmianie plików interfejsu nic nie trzeba robić; jeśli zmienisz listę CORE, podbij VERSION.
 const VERSION = 'drivedesk-v1';
-const CORE = ['./', 'index.html', 'assets/drivedesk.css', 'assets/drivedesk.js', 'assets/logo.svg', 'assets/icon-192.png', 'manifest.webmanifest'];
+const CORE = ['./', 'index.html', 'assets/drivedesk.css', 'assets/cylindersi.css', 'assets/drivedesk.js', 'assets/logo.svg', 'assets/icon-192.png', 'manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(

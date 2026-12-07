@@ -252,7 +252,7 @@ function payRental(r, due, admin) {
 // ---------- views ----------
 
 const view = $('#view');
-const views = { home, dashboard, cars, customers, rentals, promos, users, help, updates, fleetcal, favorites, car: carDetail, receipt };
+const views = { home, dashboard, cars, customers, rentals, promos, users, help, faq, updates, fleetcal, favorites, car: carDetail, receipt };
 let me = null;
 let defaultPw = false;
 let pending = null;
@@ -266,7 +266,8 @@ const role = () => (me ? me.role : 'guest');
 async function show(name) {
   current = name;
   view.className = name === 'home' ? '' : 'page';
-  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('#nav button, #acctMenu [data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  const ab = $('#acctBtn'); if (ab) ab.classList.toggle('active', name === 'users');
   view.innerHTML = '<p class="empty">Ładowanie…</p>';
   try {
     await views[name]();
@@ -339,11 +340,11 @@ async function dashboard() {
   </div>
   <div class="grid2">
     <div class="card pad"><h3>Stan floty</h3><div class="donut-wrap">
-      ${donut([{ v: d.cars_available, color: '#12a05c' }, { v: d.cars_rented, color: '#4f6bff' }, { v: d.cars_maintenance, color: '#e8930c' }])}
+      ${donut([{ v: d.cars_available, color: '#c8f000' }, { v: d.cars_rented, color: '#8d8d92' }, { v: d.cars_maintenance, color: '#ff9f1c' }])}
       <ul class="legend">
-        <li><i style="background:#12a05c"></i>Dostępne<b>${d.cars_available}</b></li>
-        <li><i style="background:#4f6bff"></i>Wypożyczone<b>${d.cars_rented}</b></li>
-        <li><i style="background:#e8930c"></i>W serwisie<b>${d.cars_maintenance}</b></li>
+        <li><i style="background:#c8f000"></i>Dostępne<b>${d.cars_available}</b></li>
+        <li><i style="background:#8d8d92"></i>Wypożyczone<b>${d.cars_rented}</b></li>
+        <li><i style="background:#ff9f1c"></i>W serwisie<b>${d.cars_maintenance}</b></li>
       </ul></div></div>
     <div class="card pad"><h3>Najbliższe zwroty</h3>
       ${upcoming.length ? `<ul class="list">${upcoming.map(rowHtml).join('')}</ul>` : '<p class="empty">Brak aktywnych wypożyczeń.</p>'}
@@ -478,7 +479,7 @@ function dniLabel(n) { return n === 1 ? 'dzień' : 'dni'; }
 
 function carSvg(seed) {
   const hue = [205, 8, 150, 38, 265, 190, 340][seed % 7];
-  const body = `hsl(${hue} 68% 46%)`, shade = `hsl(${hue} 68% 34%)`;
+  const body = `hsl(${hue} 42% 44%)`, shade = `hsl(${hue} 42% 30%)`;
   return `<svg viewBox="0 0 200 100" class="car-svg" aria-hidden="true">
     <ellipse cx="100" cy="92" rx="84" ry="5" fill="rgba(10,40,70,.16)"/>
     <path d="M14 70 Q14 59 27 57 L45 41 Q51 35 61 35 H128 Q138 35 146 43 L162 57 Q181 59 185 68 V77 Q185 81 181 81 H18 Q14 81 14 77Z" fill="${body}"/>
@@ -530,6 +531,19 @@ function carPhoto(c, seed) {
   return c.photo
     ? `<img class="car-photo" src="${esc(c.photo)}" alt="${esc(c.brand)} ${esc(c.model)}" loading="lazy">`
     : carSvg(seed);
+}
+
+function trustHtml(st) {
+  const clients = st.clients >= 100 ? `${Math.floor(st.clients / 50) * 50}+` : String(st.clients);
+  const card = v => `<figure class="t-card"><div>${starsHtml(v.rating)}</div><blockquote>${esc(v.comment)}</blockquote>
+    <figcaption><b>${esc(v.author)}</b><small>${esc(v.brand)} ${esc(v.model)} · ${plDate(v.created_at)}</small></figcaption></figure>`;
+  return `<h2>Zaufało nam już ${clients} klientów</h2><p class="sub">Prawie każdy, kto u nas wynajął auto, poleca nas dalej.</p>
+    <div class="t-stats">
+      <div><b>${clients}</b><span>zadowolonych klientów</span></div>
+      <div><b>${avgFmt(st.avg)}</b><span>średnia ocena z ${st.reviews} opinii</span></div>
+      <div><b>${st.good_pct}%</b><span>opinii na 4 i 5 gwiazdek</span></div>
+    </div>
+    <div class="t-grid">${st.top.map(card).join('')}</div>`;
 }
 
 function carCard(c, ctx) {
@@ -628,8 +642,9 @@ async function home() {
   if (filters.year && !years.includes(Number(filters.year))) filters.year = '';
   homeData = { list: free, ctx: null, empty: 'Brak dostępnych aut.' };
 
-  view.innerHTML = `<section class="hero"><div class="wrap">
-      <h1>Wynajmij auto <em>bez niespodzianek</em></h1>
+  const heroCar = free.find(c => c.photo);
+  view.innerHTML = `<section class="hero"${heroCar ? ` style="--hero-img:url('${esc(heroCar.photo)}')"` : ''}><div class="wrap">
+      <h1>Wynajmij auto bez niespodzianek</h1>
       <p class="lead">Wybierz termin, zobacz dostępne samochody i poznaj pełny koszt, zanim cokolwiek zarezerwujesz.</p>
       <div class="trust"><span>Jasne ceny z góry</span><span>Dostępność na żywo</span><span>Kody rabatowe do −20%</span></div>
     </div></section>
@@ -654,14 +669,16 @@ async function home() {
       </form>
       <p class="count" id="fCount"></p>
       <div class="cars" id="results"></div></section>
+    <section class="sec" id="trust" hidden></section>
     <section class="sec"><div class="features">
-      <div class="feat"><div class="fi">💰</div><h3>Jasne ceny</h3><p>Koszt to liczba dni razy stawka dobowa. Widzisz go przed rezerwacją.</p></div>
-      <div class="feat"><div class="fi">📅</div><h3>Dostępność na żywo</h3><p>Lista aut zawsze pokazuje tylko te, które są wolne w twoim terminie.</p></div>
-      <div class="feat"><div class="fi">🏷️</div><h3>Kody rabatowe</h3><p>Wpisz kod promocyjny, a rabat policzy się automatycznie.</p></div>
+      <div class="feat"><div class="fi"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v.01M17.5 14.5v.01"/></svg></div><h3>Jasne ceny</h3><p>Koszt to liczba dni razy stawka dobowa. Widzisz go przed rezerwacją.</p></div>
+      <div class="feat"><div class="fi"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8.5 14.5l2.2 2.2 4.3-4.4"/></svg></div><h3>Dostępność na żywo</h3><p>Lista aut zawsze pokazuje tylko te, które są wolne w twoim terminie.</p></div>
+      <div class="feat"><div class="fi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.2l-7.3 7.3a2 2 0 01-2.8 0L3.5 13.6V3.5h10.1l6.9 6.9a2 2 0 010 2.8z"/><circle cx="8.2" cy="8.2" r="1.3"/></svg></div><h3>Kody rabatowe</h3><p>Wpisz kod promocyjny, a rabat policzy się automatycznie.</p></div>
     </div></section>`;
 
   const form = $('#searchForm');
   renderResults();
+  api('GET', '/cars/stats').then(st => { const box = $('#trust'); if (box && st && st.reviews) { box.innerHTML = trustHtml(st); box.hidden = false; } }).catch(() => {});
   view.querySelectorAll('[data-code]').forEach(t => (t.onclick = () => { form.elements.code.value = t.dataset.code; toast(`Wstawiono kod ${t.dataset.code}`); }));
 
   const fbar = $('#filterBar');
@@ -769,14 +786,17 @@ async function carDetail() {
   const backLabel = backTo === 'favorites' ? '← Wróć do ulubionych' : backTo === 'cars' ? '← Wróć do floty' : '← Wróć do listy aut';
   calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 
-  view.innerHTML = `<button class="ghost" id="back" type="button">${backLabel}</button>
+  const dist = [5, 4, 3, 2, 1].map(n => ({ n, c: rv.items.filter(v => Number(v.rating) === n).length }));
+  view.innerHTML = `<div class="d-hero"${c.photo ? ` style="--hero-img:url('${esc(c.photo)}')"` : ''}></div>
     <div class="detail">
-      <div class="d-media ${c.photo ? 'has-photo' : ''}">${carPhoto(c, seed)}${heartBtn(c.id, true)}</div>
+      <div class="d-media ${c.photo ? 'has-photo' : ''}">${carPhoto(c, seed)}${heartBtn(c.id, true)}<div class="d-cap">${esc(c.brand)} ${esc(c.model)}</div></div>
       <div class="d-info">
-        <h1>${esc(c.brand)} ${esc(c.model)}</h1>
+        <div class="crumbs"><a href="#" id="crumbHome">Strona główna</a> / <a href="#" id="crumbBack">Samochody</a> / <span>${esc(c.brand)} ${esc(c.model)}</span></div>
+        <h1>Wynajem ${esc(c.brand)} ${esc(c.model)}</h1>
+        <span class="pill ${avail ? '' : 'bad'}">${avail ? 'Dostępny do wynajęcia' : 'Samochód w serwisie'}</span>
+        <div class="d-spec-h">Specyfikacja</div>
+        <div class="d-grid"><div><b>${c.year}</b><small>Rok produkcji</small></div><div><b>${money(rate)}</b><small>Za dobę</small></div><div><b>${esc(c.plate)}</b><small>Tablica</small></div></div>
         <div class="rating d-rating">${rv.count ? `${starsHtml(rv.avg)} <b>${avgFmt(rv.avg)}</b> <small>${rv.count} ${plural(rv.count, ['opinia', 'opinie', 'opinii'])}</small>` : '<span class="muted">Brak opinii</span>'}</div>
-        <div class="specs d-specs"><span>Rok ${c.year}</span><span>${esc(c.plate)}</span>
-          <span class="badge ${avail ? 'ok' : 'warn'}">${avail ? 'Dostępny' : 'W serwisie'}</span></div>
         <p class="d-desc">${c.description ? esc(c.description) : '<span class="muted">Brak opisu tego auta.</span>'}</p>
         <div class="book card pad">
           <div class="book-price"><b>${money(rate)}</b> <small>za dobę</small></div>
@@ -792,18 +812,24 @@ async function carDetail() {
     <div class="card pad cal-card"><h3>Kalendarz zajętości</h3><div id="cal"></div></div>
     <div class="card pad rv-card"><h3>Opinie klientów</h3>
       ${rv.count ? `<div class="rv-sum"><span class="rv-avg">${avgFmt(rv.avg)}</span><div>${starsHtml(rv.avg)}<br><small class="muted">${rv.count} ${plural(rv.count, ['opinia', 'opinie', 'opinii'])}</small></div></div>
-        <ul class="rv-list">${rv.items.map(v => `<li><div class="rv-top">${starsHtml(v.rating)} <b>${esc(v.author)}</b> <small class="muted">${plDate(v.created_at)}</small>
+        <div class="rv-dist">${dist.map(d => `<div><span>${d.n} ★</span><i><b style="width:${rv.count ? d.c / rv.count * 100 : 0}%"></b></i><small>${d.c}</small></div>`).join('')}</div>
+        <ul class="rv-list">${rv.items.map((v, ix) => `<li${ix >= 5 ? ' class="rv-more" hidden' : ''}><div class="rv-top">${starsHtml(v.rating)} <b>${esc(v.author)}</b> <small class="muted">${plDate(v.created_at)}</small>
           ${role() === 'admin' ? `<button class="link danger" data-rvdel="${v.id}">Usuń</button>` : ''}</div>
-          ${v.comment ? `<p>${esc(v.comment)}</p>` : ''}</li>`).join('')}</ul>`
+          ${v.comment ? `<p>${esc(v.comment)}</p>` : ''}</li>`).join('')}</ul>
+        ${rv.items.length > 5 ? `<button class="ghost" id="rvMore" type="button">Pokaż wszystkie opinie (${rv.count})</button>` : ''}`
         : '<p class="muted" style="margin:0">Nikt jeszcze nie ocenił tego auta. Opinię można dodać po zakończonym wypożyczeniu (zakładka „Moje wypożyczenia”).</p>'}
     </div>`;
+  const moreBtn = $('#rvMore');
+  if (moreBtn) moreBtn.onclick = () => { view.querySelectorAll('.rv-more').forEach(li => { li.hidden = false; }); moreBtn.remove(); };
   view.querySelectorAll('[data-rvdel]').forEach(b => b.onclick = async () => {
     if (!confirm('Usunąć tę opinię?')) return;
     try { await api('DELETE', `/reviews/${b.dataset.rvdel}`); toast('Opinia została usunięta.'); show('car'); }
     catch (e) { toast(e.message, true); }
   });
 
-  $('#back').onclick = () => show(['home', 'favorites', 'cars'].includes(backTo) ? backTo : 'home');
+  const goBack = e => { if (e) e.preventDefault(); show(['home', 'favorites', 'cars'].includes(backTo) ? backTo : 'home'); };
+  $('#crumbBack').onclick = goBack;
+  $('#crumbHome').onclick = e => { e.preventDefault(); show('home'); };
 
   const from = $('#dFrom'), to = $('#dTo'), sum = $('#bookSum'), btn = $('#bookBtn');
   const state = () => {
@@ -912,13 +938,30 @@ function renderAcct() {
     return;
   }
   const ini = me.name.split(/[\s@]+/).map(x => x[0] || '').join('').slice(0, 2).toUpperCase();
-  box.innerHTML = `<button class="chip" id="acctBtn"><span class="avatar">${esc(ini)}</span><span class="nm">${esc(me.name)}</span> ▾</button>
-    <div class="menu" id="acctMenu" hidden>
-      <div class="who"><b>${esc(me.name)}</b><small>${me.role === 'admin' ? 'Administrator' : 'Klient'}</small></div>
-      <button id="profBtn">Mój profil</button><button id="pwBtn">Zmień hasło</button><button id="logoutBtn">Wyloguj się</button></div>`;
-  $('#profBtn').onclick = () => { $('#acctMenu').hidden = true; openProfile(); };
-  $('#acctBtn').onclick = ev => { ev.stopPropagation(); $('#acctMenu').hidden = !$('#acctMenu').hidden; };
-  $('#pwBtn').onclick = () => { $('#acctMenu').hidden = true; changePassword(); };
+  const ic = d => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const I = {
+    admin: ic('<path d="M12 3l7.5 3v5.5c0 4.6-3.1 8-7.5 9.5-4.4-1.5-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.2 10"/>'),
+    user: ic('<circle cx="12" cy="8.5" r="3.6"/><path d="M4.8 20c.8-3.6 3.7-5.6 7.2-5.6s6.4 2 7.2 5.6"/>'),
+    key: ic('<circle cx="8.5" cy="14.5" r="3.5"/><path d="M11 12l8-8M16 7l2.5 2.5M13.5 9.5L16 12"/>'),
+    out: ic('<path d="M14 4h4a2 2 0 012 2v12a2 2 0 01-2 2h-4M10 16l-4-4 4-4M6 12h10"/>'),
+    chev: ic('<path d="M6 9l6 6 6-6"/>'),
+  };
+  const isAdmin = me.role === 'admin';
+  box.innerHTML = `<button class="chip" id="acctBtn" aria-haspopup="menu" aria-expanded="false"><span class="avatar">${esc(ini)}</span><span class="nm">${esc(me.name)}</span><span class="chev">${I.chev}</span></button>
+    <div class="menu" id="acctMenu" role="menu" hidden>
+      <div class="who"><span class="avatar lg">${esc(ini)}</span><div class="who-t"><b>${esc(me.name)}</b><small>${isAdmin ? 'Administrator' : 'Klient'}</small></div></div>
+      ${isAdmin ? `<button class="mi" id="adminBtn" role="menuitem" data-view="users">${I.admin}<span>Panel admina</span></button><div class="sep"></div>` : ''}
+      <button class="mi" id="profBtn" role="menuitem">${I.user}<span>Mój profil</span></button>
+      <button class="mi" id="pwBtn" role="menuitem">${I.key}<span>Zmień hasło</span></button>
+      <div class="sep"></div>
+      <button class="mi danger" id="logoutBtn" role="menuitem">${I.out}<span>Wyloguj się</span></button></div>`;
+  const menu = $('#acctMenu'), toggle = open => { menu.hidden = !open; $('#acctBtn').setAttribute('aria-expanded', open); };
+  const ad = $('#adminBtn');
+  if (ad) ad.onclick = () => { toggle(false); show('users'); window.scrollTo({ top: 0 }); };
+  $('#profBtn').onclick = () => { toggle(false); openProfile(); };
+  $('#acctBtn').onclick = ev => { ev.stopPropagation(); toggle(menu.hidden); };
+  $('#pwBtn').onclick = () => { toggle(false); changePassword(); };
+  menu.addEventListener('keydown', e => { if (e.key === 'Escape') { toggle(false); $('#acctBtn').focus(); } });
   $('#logoutBtn').onclick = async () => {
     try { await api('POST', '/auth/logout'); } catch {}
     me = null; defaultPw = false; favIds = new Set();
@@ -926,7 +969,7 @@ function renderAcct() {
     show('home');
   };
 }
-document.addEventListener('click', () => { const m = $('#acctMenu'); if (m) m.hidden = true; });
+document.addEventListener('click', () => { const m = $('#acctMenu'); if (m) { m.hidden = true; $('#acctBtn').setAttribute('aria-expanded', 'false'); } });
 
 function enter(r) {
   me = r.user;
@@ -1104,7 +1147,47 @@ async function help() {
 
 // --- aktualizacje (lista zmian) ---
 // Nowy wpis dodaj na POCZĄTKU tablicy. type: 'new' = nowość, 'imp' = ulepszenie, 'fix' = poprawka.
+// --- FAQ ---
+async function faq() {
+  const groups = [
+    ['Konto i rezerwacja', [
+      ['Czy muszę mieć konto, żeby wynająć auto?', 'Flotę i promocje może przeglądać każdy, ale samo wypożyczenie wymaga konta. Rejestracja zajmuje chwilę: imię, nazwisko, e-mail, telefon i numer prawa jazdy.'],
+      ['Jak sprawdzić, które auta są wolne i ile to kosztuje?', 'Na stronie głównej wybierz datę odbioru i zwrotu. Lista pokaże tylko auta wolne w tym terminie, a cena to liczba dni razy stawka za dobę — widzisz ją, zanim cokolwiek zarezerwujesz.'],
+      ['Jak działa kod promocyjny?', 'Wpisz kod w wyszukiwarce terminów. Rabat naliczy się automatycznie i zobaczysz go na karcie auta. Niektóre kody wymagają minimalnej liczby dni wynajmu — szczegóły są w zakładce <b>Promocje</b>.'],
+      ['Dlaczego nie mogę wynająć niektórych aut?', 'Auto jest niedostępne, gdy ma już rezerwację w wybranym terminie albo jest w serwisie. Kalendarz zajętości na stronie auta pokazuje, kiedy jest wolne.'],
+    ]],
+    ['Anulowanie i płatności', [
+      ['Czy mogę anulować rezerwację?', 'Tak, bezpłatnie — dopóki wypożyczenie się nie zaczęło (data odbioru jest późniejsza niż dziś). W zakładce <b>Moje wypożyczenia</b> kliknij „Anuluj rezerwację”. Termin wraca do puli, a jeśli rezerwacja była opłacona, zwrot wpłaty jest odnotowany.'],
+      ['Jak mogę zapłacić?', 'Przy wypożyczeniu kliknij „Zapłać online” (karta, BLIK lub szybki przelew). Uwaga: to <b>bramka testowa</b> — nie pobiera prawdziwych pieniędzy, a dane karty nie trafiają na serwer.'],
+      ['Co oznaczają statusy „Do zapłaty” i „Dopłata”?', '„Do zapłaty” to wypożyczenie, za które jeszcze nie wpłynęła pełna kwota. „Dopłata” pojawia się, gdy koszt wzrósł, na przykład po spóźnionym zwrocie.'],
+      ['Gdzie pobiorę potwierdzenie wypożyczenia?', 'Przy każdym wypożyczeniu jest przycisk <b>Potwierdzenie</b>. Otworzy dokument z numerem, danymi auta, terminami i kosztem. Kliknij „Drukuj / zapisz jako PDF” i wybierz zapis do PDF.'],
+    ]],
+    ['Konto i aplikacja', [
+      ['Nie pamiętam hasła. Co zrobić?', 'W oknie logowania kliknij „Nie pamiętasz hasła?”, podaj e-mail, a dostaniesz jednorazowy link do ustawienia nowego hasła. Link jest ważny 60 minut.'],
+      ['Jak zmienić telefon, numer prawa jazdy albo e-mail?', 'Wejdź w menu konta → <b>Mój profil</b>. E-mail jest też loginem, więc jego zmiana wymaga podania aktualnego hasła.'],
+      ['Jak dodać opinię o aucie?', 'Opinię (1–5 gwiazdek i komentarz) możesz dodać po zakończonym wypożyczeniu, w zakładce <b>Moje wypożyczenia</b>. Na jedno wypożyczenie przypada jedna opinia, którą można edytować lub usunąć.'],
+      ['Do czego służą ulubione?', 'Kliknij serduszko na karcie auta, a znajdziesz je później w zakładce <b>Ulubione</b>. Gość po kliknięciu serduszka zostanie poproszony o zalogowanie.'],
+      ['Czy mogę zainstalować DriveDesk jak aplikację?', 'Tak. Użyj przycisku „Zainstaluj aplikację” w menu (na iPhonie: Udostępnij → „Do ekranu początkowego”). Instalacja działa tylko przez HTTPS albo na localhost.'],
+    ]],
+  ];
+  view.innerHTML = `<div class="faq-head"><h1>Najczęstsze pytania</h1><p class="sub">Odpowiedzi na to, o co pytają nas najczęściej. Kliknij pytanie, aby rozwinąć.</p></div>
+    <div class="faq">${groups.map(([title, items]) => `<section class="faq-group"><h2>${title}</h2>
+      ${items.map(([q, a]) => `<details class="faq-item"><summary>${q}</summary><div class="faq-a"><p>${a}</p></div></details>`).join('')}</section>`).join('')}</div>
+    <div class="faq-cta"><div><h3>Nie znalazłeś odpowiedzi?</h3><p>Zobacz krok po kroku, jak wynająć auto.</p></div><button class="cta" id="faqHelp" type="button">Jak wynająć</button></div>`;
+  const items = [...view.querySelectorAll('.faq-item')];
+  items.forEach(d => d.addEventListener('toggle', () => { if (d.open) items.forEach(o => { if (o !== d) o.open = false; }); }));
+  $('#faqHelp').onclick = () => show('help');
+}
+
 const CHANGELOG = [
+  { date: '2026-12-07', title: 'Opinie klientów', items: [
+    ['new', 'Na stronie głównej sekcja „Zaufało nam już 300+ klientów” ze średnią oceną i najnowszymi opiniami.'],
+    ['imp', 'Na stronie auta rozkład ocen (5–1 gwiazdek) i lista opinii zwinięta do pięciu najnowszych.'],
+  ] },
+  { date: '2026-12-07', title: 'Nowy wygląd i FAQ', items: [
+    ['new', 'Nowa zakładka „FAQ” z odpowiedziami na najczęstsze pytania o rezerwacje, płatności i konto.'],
+    ['imp', 'Całkowicie nowy, ciemny wygląd z limonkowymi akcentami — strona główna ze zdjęciem, nowa strona auta i uporządkowany dashboard.'],
+  ] },
   { date: '2026-12-07', title: 'Instalacja jako aplikacja', items: [
     ['new', 'DriveDesk można zainstalować na telefonie, tablecie i komputerze — przycisk „Zainstaluj aplikację” w menu na górze (iPhone: Udostępnij → „Do ekranu początkowego”).'],
     ['new', 'Aplikacja ma własną ikonę, otwiera się w osobnym oknie bez paska przeglądarki i uruchamia się nawet bez internetu (dane wymagają połączenia).'],

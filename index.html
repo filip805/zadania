@@ -6,13 +6,16 @@
   <title>DriveDesk — wynajem samochodów</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <link rel="manifest" href="manifest.webmanifest">
-  <meta name="theme-color" content="#07304d">
+  <meta name="theme-color" content="#0d0d0d">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="DriveDesk">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="assets/drivedesk.css">
-  <script>try{var t=localStorage.getItem("dd-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t}catch(e){}</script>
+  <link rel="stylesheet" href="assets/cylindersi.css?v=3">
+  <script>document.documentElement.dataset.theme="dark"</script>
 </head>
 <body>
   <header class="topbar">
@@ -29,9 +32,9 @@
         <button data-view="customers" data-roles="admin">Klienci</button>
         <button data-view="rentals" data-roles="user admin">Moje wypożyczenia</button>
         <button data-view="fleetcal" data-roles="admin">Kalendarz floty</button>
-        <button data-view="users" data-roles="admin">Panel admina</button>
         <button data-view="promos" data-roles="guest user admin">Promocje</button>
         <button data-view="help" data-roles="guest user admin">Jak wynająć</button>
+        <button data-view="faq" data-roles="guest user admin">FAQ</button>
         <button data-view="updates" data-roles="guest user admin">Aktualizacje</button>
       </nav>
       <button type="button" class="install-btn" id="installBtn" hidden title="Zainstaluj DriveDesk jako aplikację">⬇ Zainstaluj aplikację</button>
