@@ -670,6 +670,12 @@ async function home() {
       <p class="count" id="fCount"></p>
       <div class="cars" id="results"></div></section>
     <section class="sec" id="trust" hidden></section>
+    <section class="sec happy"><div class="happy-head"><div class="happy-num">1500+</div><div><h2>Zadowolonych klientów</h2><p class="sub">Tyle osób wynajęło już auto przez DriveDesk. Oto kilka ich opinii.</p></div></div>
+      <div class="rev-grid">
+        <figure class="rev"><div class="rev-top"><img src="assets/avatars/a1.svg" alt="" width="52" height="52"><div><b>Marek Kowalski</b><span>Warszawa</span></div></div><div class="rev-stars" aria-label="5 na 5">★★★★★</div><blockquote>Rezerwacja zajęła dwie minuty, a cena przy odbiorze była dokładnie taka, jak na stronie. Auto czyste i gotowe na czas.</blockquote></figure>
+        <figure class="rev"><div class="rev-top"><img src="assets/avatars/a2.svg" alt="" width="52" height="52"><div><b>Anna Nowak</b><span>Kraków</span></div></div><div class="rev-stars" aria-label="5 na 5">★★★★★</div><blockquote>Kod rabatowy policzył się sam, a anulowanie rezerwacji poszło bez żadnych opłat. Wrócę na pewno.</blockquote></figure>
+        <figure class="rev"><div class="rev-top"><img src="assets/avatars/a3.svg" alt="" width="52" height="52"><div><b>Piotr Wiśniewski</b><span>Gdańsk</span></div></div><div class="rev-stars" aria-label="4 na 5">★★★★☆</div><blockquote>Duży wybór aut i wygodny kalendarz zajętości. Jedyny minus to krótka kolejka przy zwrocie, poza tym wszystko super.</blockquote></figure>
+      </div></section>
     <section class="sec"><div class="features">
       <div class="feat"><div class="fi"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v.01M17.5 14.5v.01"/></svg></div><h3>Jasne ceny</h3><p>Koszt to liczba dni razy stawka dobowa. Widzisz go przed rezerwacją.</p></div>
       <div class="feat"><div class="fi"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8.5 14.5l2.2 2.2 4.3-4.4"/></svg></div><h3>Dostępność na żywo</h3><p>Lista aut zawsze pokazuje tylko te, które są wolne w twoim terminie.</p></div>

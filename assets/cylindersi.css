@@ -108,11 +108,10 @@ html[data-theme] .sub { color: var(--muted); }
 @media (min-width: 1100px) {
   html[data-theme] .bar-in { flex-wrap: nowrap; gap: 0 26px; min-height: 68px; align-items: center; }
   html[data-theme] .bar-in .brand, html[data-theme] .bar-in .acct { padding: 0; }
-  html[data-theme] nav { order: 0; flex: 1 1 auto; flex-wrap: nowrap; overflow-x: auto; border-top: 0; }
+  html[data-theme] nav { order: 0; flex: 0 1 auto; margin-left: auto; flex-wrap: nowrap; overflow-x: auto; border-top: 0; }
   html[data-theme] nav button { padding: 25px 11px 22px; font-size: 13.5px; }
-  html[data-theme] .bar-in .acct { margin-left: auto; }
 }
-@media (max-width: 1099px) { html[data-theme] nav { border-top: 1px solid #222; } html[data-theme] nav button { padding: 12px 11px; } }
+@media (max-width: 1099px) { html[data-theme] nav { border-top: 1px solid #222; justify-content: flex-end; } html[data-theme] nav button { padding: 12px 11px; } }
 
 /* kafelki statystyk: jedna spójna stylistyka */
 html[data-theme] .stat { background: #161617; border: 1px solid #262628; border-radius: 14px; box-shadow: none; padding: 18px 20px; }
@@ -177,3 +176,16 @@ html[data-theme] .cal-legend .lg.rcd { background: #c8f000; } html[data-theme] .
 .rv-dist small { text-align: right; }
 .rv-card #rvMore, .rv-card .ghost#rvMore { margin-top: 14px; }
 @media (max-width: 700px) { .t-stats { grid-template-columns: 1fr; } .t-stats b { font-size: 34px; } }
+
+/* opinie klientów */
+html[data-theme] .happy-head { display: flex; align-items: center; gap: 22px; margin-bottom: 22px; flex-wrap: wrap; }
+html[data-theme] .happy-num { font-family: "Exo 2", Inter, sans-serif; font-size: 56px; font-weight: 700; line-height: 1; color: var(--lime); }
+html[data-theme] .happy-head h2, html[data-theme] .happy-head .sub { margin: 0; }
+html[data-theme] .rev-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+html[data-theme] .rev { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+html[data-theme] .rev-top { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+html[data-theme] .rev-top img { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex: none; }
+html[data-theme] .rev-top b { display: block; color: var(--ink); }
+html[data-theme] .rev-top span { color: var(--muted); font-size: 13px; }
+html[data-theme] .rev .rev-stars { color: var(--lime); letter-spacing: 2px; margin-bottom: 8px; }
+html[data-theme] .rev blockquote { margin: 0; color: var(--ink); line-height: 1.55; font-size: 15px; }
