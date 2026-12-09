@@ -332,6 +332,73 @@ function app_base_url(): ?string
     return $scheme . '://' . $host . $dir;
 }
 
+// ---------- pomoc techniczna ----------
+
+const SUPPORT_CATEGORIES = [
+    'breakdown' => 'Awaria lub wypadek w trakcie wynajmu',
+    'car' => 'Problem z autem',
+    'booking' => 'Rezerwacja',
+    'payment' => 'Płatność',
+    'account' => 'Konto i logowanie',
+    'website' => 'Błąd strony lub aplikacji',
+    'other' => 'Inne',
+];
+
+const SUPPORT_SELECT = "SELECT t.*, u.email AS user_email,
+        COALESCE(c.first_name || ' ' || c.last_name, u.email) AS customer_name,
+        r.id AS rental_ref, TRIM(COALESCE(ca.brand, '') || ' ' || COALESCE(ca.model, '')) AS rental_car,
+        (SELECT COUNT(*) FROM support_messages m WHERE m.ticket_id = t.id) AS messages
+    FROM support_tickets t
+    JOIN users u ON u.id = t.user_id
+    LEFT JOIN customers c ON c.id = u.customer_id
+    LEFT JOIN rentals r ON r.id = t.rental_id
+    LEFT JOIN cars ca ON ca.id = r.car_id";
+
+function support_number(int $id): string
+{
+    return 'ZGL-' . str_pad((string) $id, 6, '0', STR_PAD_LEFT);
+}
+
+/** Zwraca zgłoszenie, jeśli użytkownik jest jego właścicielem albo administratorem; inaczej 404 (nie ujawniamy, że istnieje). */
+function support_ticket(PDO $pdo, int $id, array $user): array
+{
+    $st = $pdo->prepare(SUPPORT_SELECT . ' WHERE t.id = ?');
+    $st->execute([$id]);
+    $t = $st->fetch();
+    if (!$t || ($user['role'] !== 'admin' && (int) $t['user_id'] !== (int) $user['id'])) {
+        fail('Nie znaleziono zgłoszenia.', 404);
+    }
+    return $t;
+}
+
+/** Powiadomienie e-mail jest dodatkiem: błąd wysyłki nigdy nie psuje zapisu zgłoszenia. */
+function support_notify(array $emails, string $subject, string $text): void
+{
+    $subject = str_replace(["\r", "\n"], ' ', $subject);
+    foreach (array_unique($emails) as $to) {
+        try {
+            send_mail((string) $to, $subject, $text);
+        } catch (Throwable $e) {
+            error_log('DriveDesk support mail: ' . $e->getMessage());
+        }
+    }
+}
+
+function support_admin_emails(PDO $pdo): array
+{
+    return $pdo->query("SELECT email FROM users WHERE role = 'admin'")->fetchAll(PDO::FETCH_COLUMN);
+}
+
+function support_mail_text(array $t, string $intro, string $msg): string
+{
+    $base = app_base_url();
+    return $intro . "\n\n"
+        . 'Zgłoszenie: ' . support_number((int) $t['id']) . ' — ' . $t['subject'] . "\n"
+        . 'Kategoria: ' . (SUPPORT_CATEGORIES[$t['category']] ?? $t['category']) . "\n\n"
+        . mb_substr($msg, 0, 500) . (mb_strlen($msg) > 500 ? '…' : '') . "\n\n"
+        . ($base ? "Zaloguj się, aby odpowiedzieć: $base/index.html\n" : '');
+}
+
 // ---------- routing ----------
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -876,6 +943,129 @@ try {
                 $st->execute([$id]);
                 if ($st->rowCount() === 0) fail('Nie znaleziono promocji.', 404);
                 respond(['deleted' => $id]);
+            }
+            fail('Nieznany endpoint.', 404);
+
+        // ===== support (pomoc techniczna: zgłoszenia i wątek wiadomości) =====
+        case 'support':
+            // lista: klient widzi tylko swoje zgłoszenia, administrator wszystkie
+            if ($method === 'GET' && $id === null) {
+                $st = $pdo->prepare(SUPPORT_SELECT . ($isAdmin ? '' : ' WHERE t.user_id = ?')
+                    . " ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END, t.updated_at DESC, t.id DESC");
+                $st->execute($isAdmin ? [] : [$user['id']]);
+                respond($st->fetchAll());
+            }
+
+            // nowe zgłoszenie
+            if ($method === 'POST' && $id === null) {
+                $in = body();
+                $errs = [];
+                $cat = (string) ($in['category'] ?? '');
+                if (!array_key_exists($cat, SUPPORT_CATEGORIES)) $errs['category'] = 'Wybierz kategorię.';
+                $subject = str_field($in, 'subject', 'Temat', $errs, 120);
+                $msg = str_field($in, 'message', 'Opis problemu', $errs, 4000);
+                $rid = null;
+                if (isset($in['rental_id']) && $in['rental_id'] !== '' && $in['rental_id'] !== null) {
+                    $rid = filter_var($in['rental_id'], FILTER_VALIDATE_INT);
+                    if ($rid === false) {
+                        $errs['rental_id'] = 'Nieprawidłowe wypożyczenie.';
+                        $rid = null;
+                    } else {
+                        $q = $pdo->prepare('SELECT customer_id FROM rentals WHERE id = ?');
+                        $q->execute([$rid]);
+                        $own = $q->fetch();
+                        if (!$own || (!$isAdmin && (int) $own['customer_id'] !== (int) $user['customer_id'])) {
+                            $errs['rental_id'] = 'Nie znaleziono wypożyczenia.';
+                            $rid = null;
+                        }
+                    }
+                }
+                if ($errs) fail('Błędy walidacji.', 422, $errs);
+
+                $bucket = 'support:' . $user['id'];
+                if (throttle_count($pdo, $bucket, 3600) >= 5) {
+                    fail('Wysłano już kilka zgłoszeń w ostatniej godzinie. Dopisz się do istniejącego zgłoszenia albo spróbuj później.', 429);
+                }
+                throttle_hit($pdo, $bucket);
+
+                $pdo->beginTransaction();
+                try {
+                    $pdo->prepare('INSERT INTO support_tickets (user_id, rental_id, category, subject) VALUES (?,?,?,?)')
+                        ->execute([$user['id'], $rid, $cat, $subject]);
+                    $tid = (int) $pdo->lastInsertId();
+                    $pdo->prepare('INSERT INTO support_messages (ticket_id, user_id, is_staff, body) VALUES (?,?,?,?)')
+                        ->execute([$tid, $user['id'], $isAdmin ? 1 : 0, $msg]);
+                    $pdo->commit();
+                } catch (Throwable $e) {
+                    if ($pdo->inTransaction()) $pdo->rollBack();
+                    throw $e;
+                }
+                if (!$isAdmin) {
+                    $t = support_ticket($pdo, $tid, $user);
+                    support_notify(support_admin_emails($pdo), 'Nowe zgłoszenie ' . support_number($tid) . ': ' . $subject,
+                        support_mail_text($t, 'Klient ' . $t['customer_name'] . ' (' . $t['user_email'] . ') wysłał nowe zgłoszenie.', $msg));
+                }
+                respond(['id' => $tid, 'number' => support_number($tid)], 201);
+            }
+
+            // szczegóły zgłoszenia z wątkiem wiadomości
+            if ($id !== null && $method === 'GET' && $action === null) {
+                $t = support_ticket($pdo, $id, $user);
+                $m = $pdo->prepare("SELECT m.id, m.is_staff, m.body, m.created_at,
+                        CASE WHEN m.is_staff = 1 THEN 'Obsługa DriveDesk' ELSE COALESCE(c.first_name || ' ' || c.last_name, u.email, 'Klient') END AS author
+                    FROM support_messages m
+                    LEFT JOIN users u ON u.id = m.user_id
+                    LEFT JOIN customers c ON c.id = u.customer_id
+                    WHERE m.ticket_id = ? ORDER BY m.id");
+                $m->execute([$id]);
+                respond(['ticket' => $t, 'messages' => $m->fetchAll()]);
+            }
+
+            // odpowiedź w zgłoszeniu (klient wznawia zamknięte, administrator nie pisze do zamkniętych)
+            if ($id !== null && $method === 'POST' && $action === 'messages') {
+                $t = support_ticket($pdo, $id, $user);
+                $errs = [];
+                $msg = str_field(body(), 'message', 'Wiadomość', $errs, 4000);
+                if ($errs) fail('Błędy walidacji.', 422, $errs);
+                if ($t['status'] === 'closed' && $isAdmin) fail('Zgłoszenie jest zamknięte. Otwórz je ponownie, aby odpowiedzieć.', 409);
+
+                $bucket = 'support-msg:' . $user['id'];
+                if (throttle_count($pdo, $bucket, 3600) >= 20) fail('Zbyt wiele wiadomości w ostatniej godzinie. Spróbuj ponownie później.', 429);
+                throttle_hit($pdo, $bucket);
+
+                $new = $isAdmin ? 'answered' : 'open';
+                $pdo->beginTransaction();
+                try {
+                    $pdo->prepare('INSERT INTO support_messages (ticket_id, user_id, is_staff, body) VALUES (?,?,?,?)')
+                        ->execute([$id, $user['id'], $isAdmin ? 1 : 0, $msg]);
+                    $pdo->prepare('UPDATE support_tickets SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$new, $id]);
+                    $pdo->commit();
+                } catch (Throwable $e) {
+                    if ($pdo->inTransaction()) $pdo->rollBack();
+                    throw $e;
+                }
+                $num = support_number($id);
+                if ($isAdmin) {
+                    if (strcasecmp((string) $t['user_email'], (string) $user['email']) !== 0) {
+                        support_notify([$t['user_email']], "Odpowiedź w zgłoszeniu $num",
+                            support_mail_text($t, 'Obsługa DriveDesk odpowiedziała na Twoje zgłoszenie.', $msg));
+                    }
+                } else {
+                    support_notify(support_admin_emails($pdo), "Nowa wiadomość w zgłoszeniu $num",
+                        support_mail_text($t, 'Klient ' . $t['customer_name'] . ' dopisał wiadomość w zgłoszeniu.', $msg));
+                }
+                respond(['id' => $id, 'status' => $new], 201);
+            }
+
+            // zamknięcie / ponowne otwarcie (właściciel lub administrator)
+            if ($id !== null && $method === 'PUT' && $action === 'status') {
+                $t = support_ticket($pdo, $id, $user);
+                $s = (string) (body()['status'] ?? '');
+                if (!in_array($s, ['open', 'closed'], true)) fail('Błędy walidacji.', 422, ['status' => 'Nieprawidłowy status.']);
+                if ($t['status'] !== $s) {
+                    $pdo->prepare('UPDATE support_tickets SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$s, $id]);
+                }
+                respond(['id' => $id, 'status' => $s]);
             }
             fail('Nieznany endpoint.', 404);
 

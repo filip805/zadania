@@ -252,7 +252,7 @@ function payRental(r, due, admin) {
 // ---------- views ----------
 
 const view = $('#view');
-const views = { home, dashboard, cars, customers, rentals, promos, users, help, faq, updates, fleetcal, favorites, car: carDetail, receipt };
+const views = { home, dashboard, cars, customers, rentals, promos, users, help, faq, support, supportTicket, updates, fleetcal, favorites, car: carDetail, receipt };
 let me = null;
 let defaultPw = false;
 let pending = null;
@@ -266,7 +266,7 @@ const role = () => (me ? me.role : 'guest');
 async function show(name) {
   current = name;
   view.className = name === 'home' ? '' : 'page';
-  document.querySelectorAll('#nav button, #acctMenu [data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('#nav button, #acctMenu [data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === name || (name === 'supportTicket' && b.dataset.view === 'support')));
   const ab = $('#acctBtn'); if (ab) ab.classList.toggle('active', name === 'users');
   view.innerHTML = '<p class="empty">Ładowanie…</p>';
   try {
@@ -1151,6 +1151,153 @@ async function help() {
   });
 }
 
+// --- pomoc techniczna (zgłoszenia klientów) ---
+// Dane kontaktowe pokazywane na stronie pomocy — zmień na własne (telefon alarmowy, e-mail, godziny).
+const SUPPORT_CONTACT = { phone: '+48 000 000 000', phoneHours: 'czynny całą dobę', email: 'pomoc@drivedesk.pl', hours: 'w dni robocze 8:00–18:00' };
+const SUPPORT_CATS = [
+  ['breakdown', 'Awaria lub wypadek w trakcie wynajmu'], ['car', 'Problem z autem'], ['booking', 'Rezerwacja'],
+  ['payment', 'Płatność'], ['account', 'Konto i logowanie'], ['website', 'Błąd strony lub aplikacji'], ['other', 'Inne'],
+];
+const SUP_BADGE = { open: ['warn', 'Otwarte'], answered: ['ok', 'Odpowiedziano'], closed: ['', 'Zamknięte'] };
+const supCat = c => (SUPPORT_CATS.find(x => x[0] === c) || [c, c])[1];
+const supNo = id => `ZGL-${String(id).padStart(6, '0')}`;
+// serwer zapisuje czas w UTC (RRRR-MM-DD GG:MM:SS) — pokazujemy w czasie przeglądarki
+const fmtDT = s => {
+  const d = new Date(String(s || '').replace(' ', 'T') + 'Z');
+  return isNaN(d) ? String(s || '') : d.toLocaleString('pl-PL', { dateStyle: 'short', timeStyle: 'short' });
+};
+let supportTicketId = null;
+
+function supportContactHtml() {
+  const c = SUPPORT_CONTACT;
+  return `<div class="sup-contact">
+    <div class="sup-box"><h3>🚨 Awaria lub wypadek</h3><p>Zadzwoń — telefon ${esc(c.phoneHours)}.</p><a class="sup-big" href="tel:${esc(c.phone.replace(/[^+\d]/g, ''))}">${esc(c.phone)}</a></div>
+    <div class="sup-box"><h3>✉️ E-mail</h3><p>Odpowiadamy ${esc(c.hours)}.</p><a class="sup-big" href="mailto:${esc(c.email)}">${esc(c.email)}</a></div>
+  </div>`;
+}
+
+async function support() {
+  if (!me) {
+    view.innerHTML = `<div class="bar"><div><h1>Pomoc techniczna</h1><p class="sub" style="margin:2px 0 0">Problem z rezerwacją, płatnością albo autem? Jesteśmy do dyspozycji.</p></div></div>
+      ${supportContactHtml()}
+      <div class="faq-cta" style="max-width:none"><div><h3>Zgłoś problem online</h3><p>Zaloguj się, a wyślesz zgłoszenie i zobaczysz odpowiedzi obsługi w jednym miejscu.</p></div>
+        <div class="bar-actions"><button class="ghost" id="supFaq" type="button">FAQ</button><button class="cta" id="supLogin" type="button">Zaloguj się</button></div></div>`;
+    $('#supFaq').onclick = () => show('faq');
+    $('#supLogin').onclick = () => openAuth('login');
+    return;
+  }
+  const admin = role() === 'admin';
+  const list = await api('GET', '/support');
+  const openCount = list.filter(t => t.status !== 'closed').length;
+  view.innerHTML = `<div class="bar"><div><h1>Pomoc techniczna</h1><p class="sub" style="margin:2px 0 0">${admin
+      ? `Zgłoszenia klientów. Niezamknięte: <b>${openCount}</b>.`
+      : 'Opisz problem, a odpowiedź obsługi zobaczysz w tym samym miejscu.'}</p></div>
+    ${admin ? '' : '<button class="primary" id="supNew" type="button">+ Nowe zgłoszenie</button>'}</div>
+    ${admin ? '' : supportContactHtml()}
+    <div class="card scroll">${list.length ? `<table>
+      <tr><th>Nr</th><th>Temat</th>${admin ? '<th>Klient</th>' : ''}<th>Kategoria</th><th>Status</th><th>Ostatnia aktywność</th><th></th></tr>
+      ${list.map(t => {
+        const [cls, label] = SUP_BADGE[t.status] || ['', t.status];
+        const urgent = t.category === 'breakdown' && t.status !== 'closed';
+        return `<tr data-status="${esc(t.status)}">
+          <td><small>${supNo(t.id)}</small></td>
+          <td>${esc(t.subject)}${urgent ? ' <span class="badge bad">Pilne</span>' : ''}<br><small>${t.messages} ${plural(Number(t.messages), ['wiadomość', 'wiadomości', 'wiadomości'])}${t.rental_ref ? ` · ${esc(t.rental_car)}` : ''}</small></td>
+          ${admin ? `<td>${esc(t.customer_name)}</td>` : ''}
+          <td>${esc(supCat(t.category))}</td>
+          <td><span class="badge ${cls}">${label}</span></td>
+          <td>${esc(fmtDT(t.updated_at))}</td>
+          <td class="acts"><button class="link" data-open="${t.id}" type="button">Otwórz</button></td>
+        </tr>`;
+      }).join('')}</table>` : `<div class="empty">${admin ? 'Brak zgłoszeń.' : 'Nie masz jeszcze żadnych zgłoszeń.'}</div>`}</div>`;
+
+  addFilter([['', 'Wszystkie statusy'], ['open', 'Otwarte'], ['answered', 'Odpowiedziano'], ['closed', 'Zamknięte']]);
+  if (!admin) $('#supNew').onclick = () => newTicket();
+  view.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openTicket(Number(b.dataset.open)));
+}
+
+function openTicket(id) { supportTicketId = id; return show('supportTicket'); }
+
+async function newTicket(preset = {}) {
+  let rs = [];
+  try { rs = await api('GET', '/rentals'); } catch (e) { toast(e.message, true); return; }
+  const rentalOpts = [['', '— nie dotyczy konkretnego wypożyczenia —'],
+    ...rs.filter(r => r.status !== 'cancelled').map(r => [r.id, `WYP-${String(r.id).padStart(6, '0')} · ${r.brand} ${r.model} · ${plDate(r.start_date)}–${plDate(r.end_date)}`])];
+  openForm({
+    title: 'Nowe zgłoszenie', submitLabel: 'Wyślij zgłoszenie',
+    fields: [
+      { name: 'category', label: 'Czego dotyczy problem?', type: 'select', options: SUPPORT_CATS, default: preset.category || 'car' },
+      { name: 'rental_id', label: 'Wypożyczenie (opcjonalnie)', type: 'select', options: rentalOpts, default: preset.rental_id ?? '' },
+      { name: 'subject', label: 'Temat' },
+      { name: 'message', label: 'Opisz problem', type: 'textarea', rows: 6 },
+    ],
+    onSubmit: async d => {
+      const t = await api('POST', '/support', d);
+      toast('Zgłoszenie zostało wysłane.');
+      openTicket(t.id);
+    },
+    onReady: form => {
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.hidden = true;
+      hint.innerHTML = `Przy awarii lub wypadku najszybciej zadzwoń: <b>${esc(SUPPORT_CONTACT.phone)}</b>. Zgłoszenie online możesz wysłać dodatkowo.`;
+      $('#dlgBody').prepend(hint);
+      const sel = form.querySelector('[name="category"]');
+      const sync = () => { hint.hidden = sel.value !== 'breakdown'; };
+      sel.addEventListener('change', sync);
+      sync();
+    },
+  });
+}
+
+async function supportTicket() {
+  const admin = role() === 'admin';
+  const { ticket: t, messages } = await api('GET', `/support/${supportTicketId}`);
+  const [bcls, blabel] = SUP_BADGE[t.status] || ['', t.status];
+  const closed = t.status === 'closed';
+  const meta = [supNo(t.id), supCat(t.category)];
+  if (admin) meta.push(`${t.customer_name} (${t.user_email})`);
+  if (t.rental_ref) meta.push(`${t.rental_car} · WYP-${String(t.rental_ref).padStart(6, '0')}`);
+  meta.push(`utworzono ${fmtDT(t.created_at)}`);
+  view.innerHTML = `<p><button class="link" id="supBack" type="button">← Wszystkie zgłoszenia</button></p>
+    <div class="bar"><div><h1>${esc(t.subject)}</h1><p class="sub" style="margin:2px 0 0">${meta.map(esc).join(' · ')}</p></div>
+      <div class="bar-actions"><span class="badge ${bcls}">${blabel}</span><button class="ghost" id="supToggle" type="button">${closed ? 'Otwórz ponownie' : 'Zamknij zgłoszenie'}</button></div></div>
+    <div class="sup-thread">${messages.map(m => `<div class="sup-msg ${Number(m.is_staff) ? 'staff' : 'cust'}">
+      <div class="sup-who"><b>${esc(m.author)}</b><span>${esc(fmtDT(m.created_at))}</span></div>
+      <div class="sup-body">${esc(m.body)}</div></div>`).join('')}</div>
+    ${closed && admin ? '<div class="hint">To zgłoszenie jest zamknięte. Otwórz je ponownie, aby odpowiedzieć.</div>' : `<form class="sup-reply" id="supReply" novalidate>
+      <label>${closed ? 'Zgłoszenie jest zamknięte — napisz, aby je wznowić' : (admin ? 'Odpowiedź dla klienta' : 'Twoja wiadomość')}
+        <textarea name="message" rows="4"></textarea><div class="field-error" data-err="message"></div></label>
+      <p class="form-error" hidden></p>
+      <button class="primary" type="submit">${closed ? 'Wznów i wyślij' : 'Wyślij'}</button></form>`}`;
+
+  $('#supBack').onclick = () => show('support');
+  $('#supToggle').onclick = async () => {
+    try {
+      await api('PUT', `/support/${t.id}/status`, { status: closed ? 'open' : 'closed' });
+      toast(closed ? 'Zgłoszenie otwarte ponownie.' : 'Zgłoszenie zamknięte.');
+      show('supportTicket');
+    } catch (e) { toast(e.message, true); }
+  };
+  const form = $('#supReply');
+  if (form) form.onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = form.querySelector('button[type=submit]');
+    const errBox = form.querySelector('.form-error');
+    form.querySelector('[data-err="message"]').textContent = '';
+    errBox.hidden = true;
+    btn.disabled = true;
+    try {
+      await api('POST', `/support/${t.id}/messages`, { message: form.message.value });
+      toast('Wiadomość została wysłana.');
+      show('supportTicket');
+    } catch (e) {
+      btn.disabled = false;
+      if (e.details && e.details.message) form.querySelector('[data-err="message"]').textContent = e.details.message;
+      else { errBox.textContent = e.message; errBox.hidden = false; }
+    }
+  };
+}
+
 // --- aktualizacje (lista zmian) ---
 // Nowy wpis dodaj na POCZĄTKU tablicy. type: 'new' = nowość, 'imp' = ulepszenie, 'fix' = poprawka.
 // --- FAQ ---
@@ -1179,13 +1326,19 @@ async function faq() {
   view.innerHTML = `<div class="faq-head"><h1>Najczęstsze pytania</h1><p class="sub">Odpowiedzi na to, o co pytają nas najczęściej. Kliknij pytanie, aby rozwinąć.</p></div>
     <div class="faq">${groups.map(([title, items]) => `<section class="faq-group"><h2>${title}</h2>
       ${items.map(([q, a]) => `<details class="faq-item"><summary>${q}</summary><div class="faq-a"><p>${a}</p></div></details>`).join('')}</section>`).join('')}</div>
-    <div class="faq-cta"><div><h3>Nie znalazłeś odpowiedzi?</h3><p>Zobacz krok po kroku, jak wynająć auto.</p></div><button class="cta" id="faqHelp" type="button">Jak wynająć</button></div>`;
+    <div class="faq-cta"><div><h3>Nie znalazłeś odpowiedzi?</h3><p>Zobacz krok po kroku, jak wynająć auto, albo napisz do pomocy technicznej.</p></div><div class="bar-actions"><button class="ghost" id="faqSupport" type="button">Pomoc techniczna</button><button class="cta" id="faqHelp" type="button">Jak wynająć</button></div></div>`;
   const items = [...view.querySelectorAll('.faq-item')];
   items.forEach(d => d.addEventListener('toggle', () => { if (d.open) items.forEach(o => { if (o !== d) o.open = false; }); }));
   $('#faqHelp').onclick = () => show('help');
+  $('#faqSupport').onclick = () => show('support');
 }
 
 const CHANGELOG = [
+  { date: '2026-12-09', title: 'Pomoc techniczna', items: [
+    ['new', 'Nowa zakładka „Pomoc techniczna”: zgłoś problem z autem, rezerwacją lub płatnością i śledź odpowiedzi obsługi w jednym miejscu.'],
+    ['new', 'Przy awarii lub wypadku od razu widzisz numer telefonu, pod który warto zadzwonić.'],
+    ['imp', 'Przy każdym wypożyczeniu pojawił się przycisk „Zgłoś problem”, który podpina zgłoszenie do tego wynajmu.'],
+  ] },
   { date: '2026-12-07', title: 'Opinie klientów', items: [
     ['new', 'Na stronie głównej sekcja „Zaufało nam już 300+ klientów” ze średnią oceną i najnowszymi opiniami.'],
     ['imp', 'Na stronie auta rozkład ocen (5–1 gwiazdek) i lista opinii zwinięta do pięciu najnowszych.'],
@@ -1460,6 +1613,7 @@ async function rentals() {
     if (r.status === 'active' && admin) a.push(`<button class="link" data-ret="${r.id}">Zwrot auta</button>`);
     if (r.status === 'active' && r.start_date > today) a.push(`<button class="link danger" data-cancel="${r.id}">Anuluj rezerwację</button>`);
     a.push(`<button class="link" data-receipt="${r.id}">Potwierdzenie</button>`);
+    if (!admin && r.status !== 'cancelled') a.push(`<button class="link" data-help="${r.id}">Zgłoś problem</button>`);
     const pi = payInfo(r);
     if (pi.show && pi.due > 0.004) a.push(`<button class="link pay" data-pay="${r.id}">${admin ? 'Przyjmij płatność' : '💳 Zapłać online'}</button>`);
     if (r.status === 'returned') {
@@ -1518,6 +1672,7 @@ async function rentals() {
     catch (e) { toast(e.message, true); rentals(); }
   });
   view.querySelectorAll('[data-receipt]').forEach(b => b.onclick = () => openReceipt(Number(b.dataset.receipt)));
+  view.querySelectorAll('[data-help]').forEach(b => b.onclick = () => newTicket({ rental_id: b.dataset.help }));
   view.querySelectorAll('[data-review]').forEach(b => b.onclick = () => reviewDialog(list.find(x => x.id == b.dataset.review)));
   view.querySelectorAll('[data-revdel]').forEach(b => b.onclick = async () => {
     if (!confirm('Usunąć swoją opinię?')) return;

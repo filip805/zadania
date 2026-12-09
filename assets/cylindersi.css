@@ -189,3 +189,21 @@ html[data-theme] .rev-top b { display: block; color: var(--ink); }
 html[data-theme] .rev-top span { color: var(--muted); font-size: 13px; }
 html[data-theme] .rev .rev-stars { color: var(--lime); letter-spacing: 2px; margin-bottom: 8px; }
 html[data-theme] .rev blockquote { margin: 0; color: var(--ink); line-height: 1.55; font-size: 15px; }
+
+/* pomoc techniczna */
+.sup-contact { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 22px; }
+.sup-box { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px 22px; }
+.sup-box h3 { margin: 0 0 6px; font-size: 16px; color: var(--ink); }
+.sup-box p { margin: 0 0 8px; color: var(--muted); }
+.sup-big { font-size: 22px; font-weight: 700; color: var(--lime); text-decoration: none; overflow-wrap: anywhere; }
+.sup-big:hover { text-decoration: underline; }
+.sup-thread { display: flex; flex-direction: column; gap: 12px; margin: 6px 0 22px; }
+.sup-msg { width: min(100%, 760px); box-sizing: border-box; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; }
+.sup-msg.staff { align-self: flex-start; border-color: var(--lime-d); }
+.sup-msg.cust { align-self: flex-end; }
+.sup-who { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.sup-who b { color: var(--ink); }
+.sup-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; color: var(--ink); }
+.sup-reply { max-width: 760px; }
+.sup-reply .primary { margin-top: 12px; }
+.bar-actions .badge { align-self: center; }

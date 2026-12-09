@@ -236,6 +236,30 @@ function migrate(PDO $pdo): void
         );
         CREATE INDEX IF NOT EXISTS idx_payments_rental ON payments(rental_id);
     ");
+
+    // pomoc techniczna: zgłoszenia klientów i wątek wiadomości (klient ↔ obsługa)
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS support_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            rental_id INTEGER REFERENCES rentals(id) ON DELETE SET NULL,
+            category TEXT NOT NULL CHECK (category IN ('breakdown','car','booking','payment','account','website','other')),
+            subject TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','answered','closed')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_support_user ON support_tickets(user_id, status);
+        CREATE TABLE IF NOT EXISTS support_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id INTEGER NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            is_staff INTEGER NOT NULL DEFAULT 0,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_support_msg ON support_messages(ticket_id);
+    ");
 }
 
 function seed_promos(PDO $pdo): void

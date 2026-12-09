@@ -74,6 +74,19 @@ Dashboard administratora pokazuje pod kafelkami **obłożenie floty z ostatnich 
 - Bez internetu otworzy się sam interfejs, ale dane (auta, rezerwacje) wymagają połączenia — API nigdy nie jest zapisywane w pamięci podręcznej. Pliki interfejsu ładują się najpierw z sieci, więc po aktualizacji od razu widać nową wersję.
 - **Ważne:** przeglądarki pozwalają zainstalować aplikację tylko przez **HTTPS** albo na `localhost`. Pod adresem `http://192.168...` w sieci lokalnej instalacja nie będzie dostępna — na prawdziwym serwerze włącz HTTPS.
 
+## Pomoc techniczna (zgłoszenia)
+
+- **Klient** — zakładka **Pomoc techniczna** pokazuje dane kontaktowe (telefon przy awarii lub wypadku, e-mail) oraz listę własnych zgłoszeń. Przycisk **+ Nowe zgłoszenie** otwiera formularz: kategoria (awaria lub wypadek, problem z autem, rezerwacja, płatność, konto, błąd strony, inne), opcjonalne wypożyczenie, temat i opis. Przy kategorii *Awaria lub wypadek* formularz przypomina, żeby zadzwonić pod numer alarmowy. W zakładce *Moje wypożyczenia* jest też skrót **Zgłoś problem**, który od razu podpina zgłoszenie do danego wynajmu.
+- **Wątek** — po otwarciu zgłoszenia widać rozmowę klienta z obsługą. Klient może dopisywać wiadomości, zamknąć zgłoszenie i wznowić je (zamknięte wznawia się też samą odpowiedzią).
+- **Administrator** — widzi zgłoszenia wszystkich klientów (najpierw otwarte, pilne awarie oznaczone), filtruje po statusie, odpowiada, zamyka i otwiera ponownie. Do zamkniętego zgłoszenia administrator nie pisze, dopóki go nie otworzy.
+- **Statusy** — *Otwarte* (czeka na obsługę), *Odpowiedziano* (ostatnia wiadomość od obsługi), *Zamknięte*. Przechodzą automatycznie po odpowiedzi.
+- **Powiadomienia e-mail** — administratorzy dostają maila o nowym zgłoszeniu i o odpowiedzi klienta, a klient o odpowiedzi obsługi. Korzysta to z tej samej konfiguracji co reset hasła (`api/mail_config.php`); w trybie `log` treść maili trafia do `data/mail.log`. Błąd wysyłki nie przerywa zapisu zgłoszenia.
+- **Gość** — widzi tylko dane kontaktowe i zaproszenie do zalogowania.
+- **Zabezpieczenia** — klient widzi wyłącznie własne zgłoszenia (cudze zwracają 404), do zgłoszenia można podpiąć tylko własne wypożyczenie, treść jest zawsze wyświetlana jako tekst, a limity to 5 nowych zgłoszeń i 20 wiadomości na godzinę na konto.
+- **Dane kontaktowe zmienisz** w stałej `SUPPORT_CONTACT` w `assets/drivedesk.js` (sekcja „pomoc techniczna”). Domyślnie jest tam numer zastępczy `+48 000 000 000` i adres `pomoc@drivedesk.pl` — przed wdrożeniem wpisz prawdziwe.
+- Nowe tabele `support_tickets` i `support_messages` tworzą się automatycznie przy pierwszym uruchomieniu, istniejące dane zostają bez zmian.
+- Endpointy: `GET/POST /support`, `GET /support/{id}`, `POST /support/{id}/messages` (`message`), `PUT /support/{id}/status` (`status`: `open` lub `closed`).
+
 ## Logowanie i role
 
 Po pierwszym uruchomieniu jest jedno konto administratora:
@@ -126,5 +139,9 @@ Panel admina pozwala nadawać i odbierać rolę administratora, resetować hasł
 | POST | `/reviews` | nowa opinia po zakończonym wypożyczeniu |
 | PUT/DELETE | `/reviews/{id}` | edycja / usunięcie własnej opinii (admin może usuwać każdą) |
 | GET/PUT | `/auth/profile` | dane profilu: e-mail, telefon, prawo jazdy |
+| GET/POST | `/support` | lista zgłoszeń (własne / wszystkie dla admina) / nowe zgłoszenie |
+| GET | `/support/{id}` | zgłoszenie z wątkiem wiadomości (właściciel lub admin) |
+| POST | `/support/{id}/messages` | odpowiedź w zgłoszeniu |
+| PUT | `/support/{id}/status` | zamknięcie / ponowne otwarcie zgłoszenia |
 
 Koszt = liczba dni × stawka dobowa; spóźniony zwrot dolicza dodatkowe dni.
